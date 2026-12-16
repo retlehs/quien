@@ -19,7 +19,7 @@
               buildGoModule (finalAttrs: {
                 pname = "quien";
                 version = "0.12.0";
-                vendorHash = "sha256-zO/ygnpzPKZkLvpMb278DZJHwYlTfJ9OVIApsr9Q9BY=";
+                vendorHash = "sha256-cS14Rnfxa/qaX3y1GhZRSRK8u3ZnYX2FBSMbgRla/fE=";
                 src = ./.;
 
                 env.CGO_ENABLED = 0;

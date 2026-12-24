@@ -95,8 +95,8 @@ func convertRDAP(rdap *rdapResponse, domain string) *model.DomainInfo {
 	for _, e := range rdap.Events {
 		t, err := time.Parse(time.RFC3339, e.Date)
 		if err != nil {
-			// Try without timezone
-			t, err = time.Parse("2006-01-02T15:04:05Z", e.Date)
+			// Some registries, including .si, omit the time of day.
+			t, err = time.Parse(time.DateOnly, e.Date)
 			if err != nil {
 				continue
 			}

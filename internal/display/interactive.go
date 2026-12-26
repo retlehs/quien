@@ -2,6 +2,7 @@ package display
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -599,7 +600,7 @@ func (m Model) contentForTab(t tab) string {
 			return m.loadingText("Looking up WHOIS...")
 		}
 		if m.whoisErr != nil {
-			return errorBox("WHOIS Lookup Failed", m.whoisErr)
+			return whoisErrorBox(m.whoisErr)
 		}
 		if m.info != nil {
 			if m.showRaw && m.info.RawResponse != "" {
@@ -833,12 +834,20 @@ func renderTabBar(active tab, tabs []struct {
 	return tabBarStyle.Render(strings.Join(parts, "  "))
 }
 
+// whoisErrorBox shows an unregistered domain as a result, not a failure.
+func whoisErrorBox(err error) string {
+	if notFound, ok := errors.AsType[*resolver.NotFoundError](err); ok {
+		return domainSectionTitle(notFound.Domain) + "\n\n" + dimStyle.Render("  No match found")
+	}
+	return errorBox("WHOIS Lookup Failed", err)
+}
+
 func errorBox(title string, err error) string {
 	var b strings.Builder
 	b.WriteString(domainSectionTitle(title))
 	b.WriteString("\n\n")
-	errStyle := lipgloss.NewStyle().Foreground(red)
-	b.WriteString(errStyle.Render(fmt.Sprintf("  %v", err)))
+	errStyle := lipgloss.NewStyle().Foreground(red).PaddingLeft(2).Width(innerWidth())
+	b.WriteString(errStyle.Render(err.Error()))
 	return b.String()
 }
 

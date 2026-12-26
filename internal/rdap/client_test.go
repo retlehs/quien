@@ -1,6 +1,9 @@
 package rdap
 
 import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 )
@@ -37,5 +40,44 @@ func TestConvertRDAP_EventTimestamps(t *testing.T) {
 	}
 	if !info.ExpiryDate.IsZero() {
 		t.Errorf("ExpiryDate = %v, want zero for invalid date", info.ExpiryDate)
+	}
+}
+
+func TestQuery(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Like .kr, return 404 unless the client asks for RDAP.
+		if r.Header.Get("Accept") != "application/rdap+json" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		switch r.URL.Path {
+		case "/domain/registered.test":
+			_, _ = w.Write([]byte(`{"ldhName": "registered.test"}`))
+		case "/domain/broken.test":
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	bootstrapCache.Lock()
+	services, loaded := bootstrapCache.services, bootstrapCache.loaded
+	bootstrapCache.services, bootstrapCache.loaded = map[string]string{"test": server.URL}, true
+	bootstrapCache.Unlock()
+	defer func() {
+		bootstrapCache.Lock()
+		bootstrapCache.services, bootstrapCache.loaded = services, loaded
+		bootstrapCache.Unlock()
+	}()
+
+	if info, err := Query("registered.test"); err != nil || info.DomainName != "registered.test" {
+		t.Errorf("registered: got %v, %v", info, err)
+	}
+	if _, err := Query("unregistered.test"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unregistered: err = %v, want ErrNotFound", err)
+	}
+	if _, err := Query("broken.test"); err == nil || errors.Is(err, ErrNotFound) {
+		t.Errorf("broken: err = %v, want an error other than ErrNotFound", err)
 	}
 }

@@ -28,8 +28,9 @@ var tlds = map[string]tldConfig{
 	"com": {server: "whois.verisign-grs.com"},
 	"net": {server: "whois.verisign-grs.com"},
 	"org": {server: "whois.pir.org"},
-	// DENIC returns only Domain + Status without the "-T dn" prefix.
-	"de": {server: "whois.denic.de", queryFormat: func(d string) string { return "-T dn " + d }},
+	// DENIC returns only Domain + Status without the "-T dn" prefix, and
+	// reports IDNs as invalid unless "ace" says the name is in punycode.
+	"de": {server: "whois.denic.de", queryFormat: func(d string) string { return "-T dn,ace " + d }},
 	// JPRS returns Japanese by default; "/e" requests English. The English
 	// response uses bracketed labels (`[Domain Name]   value`) instead of
 	// the conventional "key: value" form, so we rewrite it for the parser.

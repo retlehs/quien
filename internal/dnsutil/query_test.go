@@ -132,6 +132,75 @@ func TestQueryWithoutTCP(t *testing.T) {
 	}
 }
 
+func TestQueryRetriesAfterNetworkError(t *testing.T) {
+	// Nothing is listening on UDP, so the first attempt is refused. Windows has
+	// a similar error for responses that are too big, which can't be tested here.
+	conn, ln := listen(t, true)
+	_ = conn.Close()
+	server := &mdns.Server{Listener: ln, Handler: txtHandler(false)}
+	go func() { _ = server.ActivateAndServe() }()
+	t.Cleanup(func() { _ = server.Shutdown() })
+
+	if rr, err := Query("example.com.", mdns.TypeTXT, ln.Addr().String()); err != nil || len(rr) != 20 {
+		t.Errorf("got %d records, %v; want 20", len(rr), err)
+	}
+}
+
+func TestQueryTruncatedOverTCP(t *testing.T) {
+	addr := startDNSServer(t, emptyHandler(true, mdns.RcodeSuccess), emptyHandler(true, mdns.RcodeSuccess))
+	if rr, err := Query("example.com.", mdns.TypeTXT, addr); err == nil {
+		t.Errorf("got %v, want an error for an incomplete response", rr)
+	}
+}
+
+func TestQueryReferral(t *testing.T) {
+	ns := &mdns.NS{
+		Hdr: mdns.RR_Header{Name: "com.", Rrtype: mdns.TypeNS, Class: mdns.ClassINET, Ttl: 60},
+		Ns:  "ns1.example.",
+	}
+	soa := &mdns.SOA{
+		Hdr:  mdns.RR_Header{Name: "com.", Rrtype: mdns.TypeSOA, Class: mdns.ClassINET, Ttl: 60},
+		Ns:   "ns1.example.",
+		Mbox: "admin.example.",
+	}
+	cname := &mdns.CNAME{
+		Hdr:    mdns.RR_Header{Name: "example.com.", Rrtype: mdns.TypeCNAME, Class: mdns.ClassINET, Ttl: 60},
+		Target: "target.example.",
+	}
+	txt := &mdns.TXT{
+		Hdr: mdns.RR_Header{Name: "target.example.", Rrtype: mdns.TypeTXT, Class: mdns.ClassINET, Ttl: 60},
+		Txt: []string{"found"},
+	}
+	tests := []struct {
+		name      string
+		answer    []mdns.RR
+		authority []mdns.RR
+		want      error
+	}{
+		{"referral", nil, []mdns.RR{ns}, ErrReferral},
+		{"CNAME and referral", []mdns.RR{cname}, []mdns.RR{ns}, ErrReferral},
+		{"CNAME and answer, with nameservers", []mdns.RR{cname, txt}, []mdns.RR{ns}, nil},
+		{"CNAME to a name without records", []mdns.RR{cname}, []mdns.RR{soa}, nil},
+		{"no records", nil, []mdns.RR{soa}, nil},
+		{"no records, with nameservers", nil, []mdns.RR{ns, soa}, nil},
+		{"no records, empty authority", nil, nil, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			addr := startDNSServer(t, func(w mdns.ResponseWriter, r *mdns.Msg) {
+				m := new(mdns.Msg)
+				m.SetReply(r)
+				m.Answer = tt.answer
+				m.Ns = tt.authority
+				_ = w.WriteMsg(m)
+			}, nil)
+			if _, err := Query("example.com.", mdns.TypeTXT, addr); !errors.Is(err, tt.want) {
+				t.Errorf("err = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestQueryTimeout(t *testing.T) {
 	setTimeouts(t, 100*time.Millisecond)
 	addr := startDNSServer(t, silentHandler, silentHandler)

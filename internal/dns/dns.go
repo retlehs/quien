@@ -1,7 +1,6 @@
 package dns
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -243,20 +242,14 @@ func isDelegated(domain, resolver string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	var soa, referral bool
+	// An SOA or NS record for the domain itself means it has its own zone, even
+	// if its nameservers don't answer NS queries properly.
 	for _, rr := range resp.Ns {
 		switch rr.(type) {
-		case *mdns.SOA:
-			soa = true
-		case *mdns.NS:
-			referral = true
-		default:
-			continue
-		}
-		// Either record for the domain itself means it has its own zone, even
-		// if its nameservers don't answer NS queries properly.
-		if strings.EqualFold(rr.Header().Name, domain) {
-			return true, nil
+		case *mdns.SOA, *mdns.NS:
+			if strings.EqualFold(rr.Header().Name, domain) {
+				return true, nil
+			}
 		}
 	}
 	switch resp.Rcode {
@@ -268,10 +261,8 @@ func isDelegated(domain, resolver string) (bool, error) {
 				return true, nil
 			}
 		}
-		// A referral to a parent zone doesn't say whether the domain exists. A
-		// real negative answer has the parent's SOA instead.
-		if referral && !soa {
-			return false, errors.New("DNS server returned a referral instead of an answer")
+		if dnsutil.IsReferral(resp) {
+			return false, dnsutil.ErrReferral
 		}
 		return false, nil
 	default:

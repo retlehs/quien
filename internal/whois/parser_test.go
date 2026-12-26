@@ -190,6 +190,17 @@ Name Server: ns1.example.com`
 	}
 }
 
+func TestParse_SIExpire(t *testing.T) {
+	raw := `domain:     example.si
+created:    2023-01-02
+expire:     2027-01-02`
+
+	info := Parse(raw)
+	if got := info.ExpiryDate.Format(time.DateOnly); got != "2027-01-02" {
+		t.Errorf("ExpiryDate = %s, want 2027-01-02", got)
+	}
+}
+
 func TestParse_ITStyleFields(t *testing.T) {
 	raw := `Domain:             example.it
 Status:             ok

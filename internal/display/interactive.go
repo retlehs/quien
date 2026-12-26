@@ -1046,9 +1046,7 @@ func fetchSEO(domain string) tea.Cmd {
 
 func fetchTLS(domain string) tea.Cmd {
 	return func() tea.Msg {
-		cert, err := retry.Do(func() (*tlsinfo.CertInfo, error) {
-			return tlsinfo.Lookup(domain)
-		})
+		cert, err := tlsinfo.LookupWithFallback(domain)
 		return tlsResultMsg{cert: cert, err: err}
 	}
 }

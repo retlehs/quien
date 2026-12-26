@@ -18,7 +18,7 @@
             {buildGoModule}:
               buildGoModule (finalAttrs: {
                 pname = "quien";
-                version = "0.12.0";
+                version = "0.13.0";
                 vendorHash = "sha256-OaVDmzR606f+KgIxcvg/o07QtxUhE0WOwR+mCm1CddE=";
                 src = ./.;
 

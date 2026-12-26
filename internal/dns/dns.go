@@ -1,6 +1,8 @@
 package dns
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -19,9 +21,13 @@ type Records struct {
 	NS         []string
 	NSResolved []dnsutil.HostResolution `json:",omitempty"`
 	TXT        []string
-	PTR        []PTRRecord
-	SOA        *SOARecord
-	DNSSEC     bool
+	CAA        []CAARecord
+	// CAAFrom is the domain the CAA records belong to, if it isn't the one
+	// looked up.
+	CAAFrom string `json:",omitempty"`
+	PTR     []PTRRecord
+	SOA     *SOARecord
+	DNSSEC  bool
 	// Errors has the record types whose lookup failed. If a type isn't here and
 	// has no records, the domain has none.
 	Errors dnsutil.LookupErrors `json:",omitempty"`
@@ -39,6 +45,13 @@ type HTTPSRecord struct {
 	IPv6Hint  []string
 	ECHConfig string   // base64 ECHConfigList, empty when absent
 	Params    []string // other/unknown SvcParams as "key=value"
+}
+
+// CAARecord says which certificate authorities may issue certificates (RFC 8659).
+type CAARecord struct {
+	Flag  uint8
+	Tag   string // usually issue, issuewild or iodef
+	Value string
 }
 
 type PTRRecord struct {
@@ -155,6 +168,10 @@ func Lookup(domain string) (*Records, error) {
 		}
 	}
 
+	var err error
+	records.CAA, records.CAAFrom, err = lookupCAA(domain, resolver)
+	records.Errors.Add("CAA", err)
+
 	// PTR — reverse DNS for each A/AAAA record
 	for _, ip := range slices.Concat(records.A, records.AAAA) {
 		host, err := reverseLookup(ip, resolver)
@@ -186,6 +203,87 @@ func Lookup(domain string) (*Records, error) {
 	records.DNSSEC = len(lookup(mdns.TypeDNSKEY)) > 0
 
 	return records, nil
+}
+
+// lookupCAA returns the CAA records that apply to a fully qualified domain. A
+// domain without any uses its closest parent's, up to and including the TLD,
+// even if the domain itself doesn't exist yet. The second result is the domain
+// the records belong to, if different.
+func lookupCAA(domain, resolver string) ([]CAARecord, string, error) {
+	for name := domain; name != ""; _, name, _ = strings.Cut(name, ".") {
+		found, err := queryCAA(name, resolver)
+		if err != nil {
+			if name != domain {
+				err = fmt.Errorf("%s: %w", strings.TrimSuffix(name, "."), err)
+			}
+			return nil, "", err
+		}
+		if len(found) == 0 {
+			continue
+		}
+
+		var from string
+		// Not always name, which can be a CNAME.
+		if owner := found[0].Hdr.Name; !strings.EqualFold(owner, domain) {
+			from = strings.TrimSuffix(owner, ".")
+		}
+		records := make([]CAARecord, len(found))
+		for i, caa := range found {
+			records[i] = CAARecord{Flag: caa.Flag, Tag: caa.Tag, Value: escapeBytes(caa.Value)}
+		}
+		slices.SortFunc(records, func(a, b CAARecord) int {
+			return cmp.Or(cmp.Compare(a.Tag, b.Tag), cmp.Compare(a.Value, b.Value))
+		})
+		return records, from, nil
+	}
+	return nil, "", nil
+}
+
+// queryCAA returns the CAA records at a name, following CNAMEs the resolver
+// didn't. It returns none if the name doesn't exist.
+func queryCAA(name, resolver string) ([]*mdns.CAA, error) {
+	for range 8 {
+		rr, err := dnsutil.Query(name, mdns.TypeCAA, resolver)
+		if errors.Is(err, dnsutil.ErrNXDomain) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+
+		var records []*mdns.CAA
+		target := ""
+		for _, r := range rr {
+			switch r := r.(type) {
+			case *mdns.CAA:
+				records = append(records, r)
+			case *mdns.CNAME:
+				target = r.Target // the last one ends the chain
+			}
+		}
+		if len(records) > 0 || target == "" {
+			return records, nil
+		}
+		name = target
+	}
+	return nil, errors.New("too many CNAMEs")
+}
+
+// escapeBytes writes anything but printable ASCII as \DDD, and a backslash as
+// \\. The DNS library already does this for TXT records, but not CAA values.
+func escapeBytes(s string) string {
+	var b strings.Builder
+	for i := range len(s) {
+		switch c := s[i]; {
+		case c == '\\':
+			b.WriteString(`\\`)
+		case c < ' ' || c > '~':
+			fmt.Fprintf(&b, "\\%03d", c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
 }
 
 // parseHTTPS extracts the SvcParams from HTTPS (SVCB) resource records into a

@@ -113,6 +113,22 @@ func RenderDNS(records *dns.Records, nsResolutions []dnsutil.HostResolution) str
 		}
 	}
 
+	if len(records.CAA) > 0 {
+		hasRecords = true
+		b.WriteString("\n")
+		b.WriteString(section("CAA"))
+		if records.CAAFrom != "" {
+			b.WriteString(row("", dimStyle.Render("from "+records.CAAFrom)))
+		}
+		for _, caa := range records.CAA {
+			value := nsStyle.Render(caa.Value)
+			if caa.Flag&128 != 0 {
+				value += " " + dimStyle.Render("(critical)")
+			}
+			b.WriteString(row(caa.Tag, value))
+		}
+	}
+
 	if len(records.PTR) > 0 {
 		hasRecords = true
 		b.WriteString("\n")

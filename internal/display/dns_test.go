@@ -99,3 +99,23 @@ func TestRenderDNSFailedLookups(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderDNSCAA(t *testing.T) {
+	out := RenderDNS(&dns.Records{
+		CAA:     []dns.CAARecord{{Tag: "issue", Value: "letsencrypt.org"}, {Flag: 128, Tag: "iodef", Value: "mailto:ca@example.com"}},
+		CAAFrom: "example.com",
+	}, nil)
+	for _, want := range []string{"CAA", "from example.com", "issue", "letsencrypt.org", "iodef", "mailto:ca@example.com"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q\n%s", want, out)
+		}
+	}
+	if got := strings.Count(out, "(critical)"); got != 1 {
+		t.Errorf("got %d critical records, want 1\n%s", got, out)
+	}
+
+	out = RenderDNS(&dns.Records{CAA: []dns.CAARecord{{Tag: "issue", Value: "letsencrypt.org"}}}, nil)
+	if strings.Contains(out, "from") {
+		t.Errorf("shouldn't show a source for the domain's own records\n%s", out)
+	}
+}

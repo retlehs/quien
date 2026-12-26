@@ -85,3 +85,17 @@ func TestRenderDNSWithoutResolution(t *testing.T) {
 		t.Errorf("RenderDNS rendered resolved IPs without resolutions\n%s", out)
 	}
 }
+
+func TestRenderDNSFailedLookups(t *testing.T) {
+	out := RenderDNS(&dns.Records{Errors: map[string]string{"TXT": "i/o timeout", "DNSKEY": "SERVFAIL"}}, nil)
+	for _, want := range []string{"Failed lookups", "TXT", "i/o timeout", "unknown"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q\n%s", want, out)
+		}
+	}
+	for _, unwanted := range []string{"No records found", "unsigned"} {
+		if strings.Contains(out, unwanted) {
+			t.Errorf("failed lookups shouldn't show %q\n%s", unwanted, out)
+		}
+	}
+}

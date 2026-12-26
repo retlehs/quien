@@ -7,87 +7,8 @@ import (
 	"testing"
 
 	mdns "github.com/miekg/dns"
+	"github.com/retlehs/quien/internal/dnsutil"
 )
-
-// startTruncatingDNSServer spins up a local UDP+TCP DNS server that returns
-// a truncated UDP response (TC flag set, empty answer) but a full answer
-// over TCP. This simulates the real-world scenario where many TXT records
-// exceed the 512-byte UDP limit.
-func startTruncatingDNSServer(t *testing.T, domain, spfRecord string) string {
-	t.Helper()
-
-	udpConn, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	udpAddr := udpConn.LocalAddr().String()
-
-	tcpLn, err := net.Listen("tcp", udpAddr)
-	if err != nil {
-		_ = udpConn.Close()
-		t.Fatal(err)
-	}
-
-	// TCP handler — returns all records.
-	tcpHandler := mdns.HandlerFunc(func(w mdns.ResponseWriter, r *mdns.Msg) {
-		m := new(mdns.Msg)
-		m.SetReply(r)
-		if r.Question[0].Qtype == mdns.TypeTXT {
-			m.Answer = append(m.Answer, &mdns.TXT{
-				Hdr: mdns.RR_Header{Name: domain, Rrtype: mdns.TypeTXT, Class: mdns.ClassINET, Ttl: 60},
-				Txt: []string{spfRecord},
-			})
-		}
-		_ = w.WriteMsg(m)
-	})
-
-	// UDP handler — always sets TC (truncated) flag with an empty answer.
-	udpHandler := mdns.HandlerFunc(func(w mdns.ResponseWriter, r *mdns.Msg) {
-		m := new(mdns.Msg)
-		m.SetReply(r)
-		m.Truncated = true
-		_ = w.WriteMsg(m)
-	})
-
-	tcpServer := &mdns.Server{Listener: tcpLn, Handler: tcpHandler, Net: "tcp"}
-	udpServer := &mdns.Server{PacketConn: udpConn, Handler: udpHandler, Net: "udp"}
-
-	go func() { _ = tcpServer.ActivateAndServe() }()
-	go func() { _ = udpServer.ActivateAndServe() }()
-
-	t.Cleanup(func() {
-		_ = tcpServer.Shutdown()
-		_ = udpServer.Shutdown()
-	})
-
-	return udpAddr
-}
-
-func TestQueryTCPFallbackOnTruncation(t *testing.T) {
-	domain := "example.com."
-	spf := "v=spf1 include:_spf.google.com ~all"
-	resolver := startTruncatingDNSServer(t, domain, spf)
-
-	rr, err := query(domain, mdns.TypeTXT, resolver)
-	if err != nil {
-		t.Fatalf("query returned error: %v", err)
-	}
-
-	var found string
-	for _, r := range rr {
-		if txt, ok := r.(*mdns.TXT); ok {
-			for _, s := range txt.Txt {
-				if s == spf {
-					found = s
-				}
-			}
-		}
-	}
-
-	if found == "" {
-		t.Errorf("expected SPF record %q in TCP response, got none", spf)
-	}
-}
 
 func TestMergeDKIMSelectors(t *testing.T) {
 	tests := []struct {
@@ -173,7 +94,10 @@ func TestLookupDKIMUserSelectorHit(t *testing.T) {
 		"custom": "v=DKIM1; k=rsa; p=PUBKEY",
 	})
 
-	got := lookupDKIM(domain, []string{"custom", "default"}, resolver)
+	got, err := lookupDKIM(domain, []string{"custom", "default"}, resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(got) != 1 {
 		t.Fatalf("expected 1 DKIM record, got %d", len(got))
 	}
@@ -195,7 +119,10 @@ func TestLookupDKIMPreservesSelectorOrder(t *testing.T) {
 
 	// Order: user-supplied "custom" first, then built-ins "default", "google".
 	selectors := mergeDKIMSelectors([]string{"custom"}, []string{"default", "google"})
-	got := lookupDKIM(domain, selectors, resolver)
+	got, err := lookupDKIM(domain, selectors, resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	want := []string{"custom", "default", "google"}
 	if len(got) != len(want) {
@@ -238,7 +165,10 @@ func TestLookupDKIMSkipsNonDKIMTXT(t *testing.T) {
 		"bar": "v=DKIM1; k=rsa; p=PUBKEY",
 	})
 
-	got := lookupDKIM(domain, []string{"foo", "bar"}, resolver)
+	got, err := lookupDKIM(domain, []string{"foo", "bar"}, resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(got) != 1 {
 		t.Fatalf("expected 1 DKIM record, got %d", len(got))
 	}
@@ -247,11 +177,7 @@ func TestLookupDKIMSkipsNonDKIMTXT(t *testing.T) {
 	}
 }
 
-func TestQueryUDPSuccessSkipsTCPFallback(t *testing.T) {
-	domain := "small.example."
-	spf := "v=spf1 -all"
-
-	// Server that returns a full answer over UDP (no truncation).
+func TestLookupReportsFailures(t *testing.T) {
 	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -259,24 +185,41 @@ func TestQueryUDPSuccessSkipsTCPFallback(t *testing.T) {
 	handler := mdns.HandlerFunc(func(w mdns.ResponseWriter, r *mdns.Msg) {
 		m := new(mdns.Msg)
 		m.SetReply(r)
-		if r.Question[0].Qtype == mdns.TypeTXT {
+		switch q := r.Question[0]; q.Name {
+		case "example.test.", "_dmarc.example.test.", "k1._domainkey.example.test.":
+			m.Rcode = mdns.RcodeServerFailure
+		case "google._domainkey.example.test.":
 			m.Answer = append(m.Answer, &mdns.TXT{
-				Hdr: mdns.RR_Header{Name: domain, Rrtype: mdns.TypeTXT, Class: mdns.ClassINET, Ttl: 60},
-				Txt: []string{spf},
+				Hdr: mdns.RR_Header{Name: q.Name, Rrtype: mdns.TypeTXT, Class: mdns.ClassINET, Ttl: 60},
+				Txt: []string{"v=DKIM1; p=KEY"},
 			})
+		default: // including BIMI
+			m.Rcode = mdns.RcodeNameError
 		}
 		_ = w.WriteMsg(m)
 	})
 	server := &mdns.Server{PacketConn: conn, Handler: handler, Net: "udp"}
 	go func() { _ = server.ActivateAndServe() }()
 	t.Cleanup(func() { _ = server.Shutdown() })
+	t.Setenv(dnsutil.ResolverEnvVar, conn.LocalAddr().String())
+	t.Setenv(DKIMSelectorsEnvVar, "")
 
-	addr := conn.LocalAddr().String()
-	rr, err := query(domain, mdns.TypeTXT, addr)
+	records, err := Lookup("example.test")
 	if err != nil {
-		t.Fatalf("query returned error: %v", err)
+		t.Fatal(err)
 	}
-	if len(rr) != 1 {
-		t.Fatalf("expected 1 answer, got %d", len(rr))
+	if len(records.Errors) != 3 {
+		t.Errorf("Errors = %v, want only MX, DMARC and DKIM", records.Errors)
+	}
+	for _, name := range []string{"MX", "DMARC", "DKIM"} {
+		if !strings.Contains(records.Errors[name], "SERVFAIL") {
+			t.Errorf("Errors[%s] = %q, want SERVFAIL", name, records.Errors[name])
+		}
+	}
+	if len(records.DKIM) != 1 {
+		t.Errorf("DKIM = %v, want the selector that worked", records.DKIM)
+	}
+	if records.SPFAnalysis == nil || len(records.SPFAnalysis.Errors) == 0 {
+		t.Error("a failed SPF lookup should be reported in SPFAnalysis")
 	}
 }

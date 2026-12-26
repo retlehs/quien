@@ -6,114 +6,8 @@ import (
 	"testing"
 
 	mdns "github.com/miekg/dns"
+	"github.com/retlehs/quien/internal/dnsutil"
 )
-
-// startTruncatingDNSServer spins up a local UDP+TCP DNS server that returns
-// a truncated UDP response (TC flag set, empty answer) but a full answer
-// over TCP.
-func startTruncatingDNSServer(t *testing.T, domain string, records []string) string {
-	t.Helper()
-
-	udpConn, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	udpAddr := udpConn.LocalAddr().String()
-
-	tcpLn, err := net.Listen("tcp", udpAddr)
-	if err != nil {
-		_ = udpConn.Close()
-		t.Fatal(err)
-	}
-
-	// TCP handler — returns all records.
-	tcpHandler := mdns.HandlerFunc(func(w mdns.ResponseWriter, r *mdns.Msg) {
-		m := new(mdns.Msg)
-		m.SetReply(r)
-		if r.Question[0].Qtype == mdns.TypeTXT {
-			for _, rec := range records {
-				m.Answer = append(m.Answer, &mdns.TXT{
-					Hdr: mdns.RR_Header{Name: domain, Rrtype: mdns.TypeTXT, Class: mdns.ClassINET, Ttl: 60},
-					Txt: []string{rec},
-				})
-			}
-		}
-		_ = w.WriteMsg(m)
-	})
-
-	// UDP handler — always sets TC (truncated) flag with an empty answer.
-	udpHandler := mdns.HandlerFunc(func(w mdns.ResponseWriter, r *mdns.Msg) {
-		m := new(mdns.Msg)
-		m.SetReply(r)
-		m.Truncated = true
-		_ = w.WriteMsg(m)
-	})
-
-	tcpServer := &mdns.Server{Listener: tcpLn, Handler: tcpHandler, Net: "tcp"}
-	udpServer := &mdns.Server{PacketConn: udpConn, Handler: udpHandler, Net: "udp"}
-
-	go func() { _ = tcpServer.ActivateAndServe() }()
-	go func() { _ = udpServer.ActivateAndServe() }()
-
-	t.Cleanup(func() {
-		_ = tcpServer.Shutdown()
-		_ = udpServer.Shutdown()
-	})
-
-	return udpAddr
-}
-
-func TestQueryTCPFallbackOnTruncation(t *testing.T) {
-	domain := "example.com."
-	txtRecords := []string{
-		"v=spf1 include:_spf.google.com ~all",
-		"google-site-verification=abc123",
-		"MS=ms12345",
-	}
-	resolver := startTruncatingDNSServer(t, domain, txtRecords)
-
-	rr, err := query(domain, mdns.TypeTXT, resolver)
-	if err != nil {
-		t.Fatalf("query returned error: %v", err)
-	}
-
-	if len(rr) != len(txtRecords) {
-		t.Errorf("expected %d TXT records, got %d", len(txtRecords), len(rr))
-	}
-}
-
-func TestQueryUDPSuccessSkipsTCPFallback(t *testing.T) {
-	domain := "small.example."
-	txt := "v=spf1 -all"
-
-	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := mdns.HandlerFunc(func(w mdns.ResponseWriter, r *mdns.Msg) {
-		m := new(mdns.Msg)
-		m.SetReply(r)
-		if r.Question[0].Qtype == mdns.TypeTXT {
-			m.Answer = append(m.Answer, &mdns.TXT{
-				Hdr: mdns.RR_Header{Name: domain, Rrtype: mdns.TypeTXT, Class: mdns.ClassINET, Ttl: 60},
-				Txt: []string{txt},
-			})
-		}
-		_ = w.WriteMsg(m)
-	})
-	server := &mdns.Server{PacketConn: conn, Handler: handler, Net: "udp"}
-	go func() { _ = server.ActivateAndServe() }()
-	t.Cleanup(func() { _ = server.Shutdown() })
-
-	addr := conn.LocalAddr().String()
-	rr, err := query(domain, mdns.TypeTXT, addr)
-	if err != nil {
-		t.Fatalf("query returned error: %v", err)
-	}
-	if len(rr) != 1 {
-		t.Fatalf("expected 1 answer, got %d", len(rr))
-	}
-}
 
 func TestParseHTTPS(t *testing.T) {
 	hdr := mdns.RR_Header{Name: "example.com.", Rrtype: mdns.TypeHTTPS, Class: mdns.ClassINET, Ttl: 300}
@@ -279,5 +173,55 @@ func TestIsDelegated(t *testing.T) {
 		if got != tt.want || (err != nil) != tt.wantErr {
 			t.Errorf("isDelegated(%q) = %v, %v; want %v, error: %v", tt.domain, got, err, tt.want, tt.wantErr)
 		}
+	}
+
+	if err := server.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := isDelegated("delegated.test", conn.LocalAddr().String()); err == nil {
+		t.Error("an unreachable resolver should be an error, not undelegated")
+	}
+}
+
+func TestLookupReportsFailures(t *testing.T) {
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := mdns.HandlerFunc(func(w mdns.ResponseWriter, r *mdns.Msg) {
+		m := new(mdns.Msg)
+		m.SetReply(r)
+		switch q := r.Question[0]; {
+		case q.Name == "missing.test.":
+			m.Rcode = mdns.RcodeNameError
+		case q.Qtype == mdns.TypeTXT, q.Qtype == mdns.TypePTR:
+			m.Rcode = mdns.RcodeServerFailure
+		case q.Qtype == mdns.TypeA:
+			m.Answer = append(m.Answer, &mdns.A{
+				Hdr: mdns.RR_Header{Name: q.Name, Rrtype: mdns.TypeA, Class: mdns.ClassINET, Ttl: 60},
+				A:   net.IPv4(192, 0, 2, 1),
+			})
+		}
+		_ = w.WriteMsg(m)
+	})
+	server := &mdns.Server{PacketConn: conn, Handler: handler, Net: "udp"}
+	go func() { _ = server.ActivateAndServe() }()
+	t.Cleanup(func() { _ = server.Shutdown() })
+	t.Setenv(dnsutil.ResolverEnvVar, conn.LocalAddr().String())
+
+	records, err := Lookup("example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records.Errors) != 2 || records.Errors["TXT"] == "" || records.Errors["PTR"] == "" {
+		t.Errorf("Errors = %v, want only TXT and PTR", records.Errors)
+	}
+
+	records, err = Lookup("missing.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records.Errors) != 0 {
+		t.Errorf("Errors = %v, want none for a name that doesn't exist", records.Errors)
 	}
 }

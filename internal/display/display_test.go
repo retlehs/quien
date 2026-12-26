@@ -1,8 +1,12 @@
 package display
 
 import (
+	"regexp"
+	"strings"
 	"testing"
 	"time"
+
+	"charm.land/lipgloss/v2"
 )
 
 func TestRelativeTime(t *testing.T) {
@@ -96,5 +100,28 @@ func TestWrapText(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRowWrapsStyledText(t *testing.T) {
+	old := displayWidth
+	SetWidth(40)
+	t.Cleanup(func() { SetWidth(old) })
+
+	text := "v=spf1 include:_spf.example.com include:mail.example.net ~all"
+	style := lipgloss.NewStyle().Foreground(lipgloss.Color("#FF0000"))
+	out := row("", style.Render(text))
+
+	plain := regexp.MustCompile("\x1b\\[[0-9;]*m").ReplaceAllString(out, "")
+	if got := strings.Join(strings.Fields(plain), ""); got != strings.ReplaceAll(text, " ", "") {
+		t.Errorf("text changed when wrapped: %q", plain)
+	}
+	for line := range strings.Lines(strings.TrimSuffix(out, "\n")) {
+		if lipgloss.Width(line) > innerWidth() {
+			t.Errorf("line too wide: %q", line)
+		}
+		if !strings.Contains(line, "255;0;0") {
+			t.Errorf("line lost its color: %q", line)
+		}
 	}
 }

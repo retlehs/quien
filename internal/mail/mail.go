@@ -1,8 +1,10 @@
 package mail
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -24,6 +26,9 @@ type Records struct {
 	DMARC       string
 	DKIM        []DKIMRecord
 	BIMI        *BIMIRecord `json:",omitempty"`
+	// Errors has the lookups that failed: MX, DMARC, DKIM or BIMI. SPF errors
+	// are in SPFAnalysis.
+	Errors dnsutil.LookupErrors `json:",omitempty"`
 }
 
 type MXRecord struct {
@@ -54,8 +59,6 @@ type VMCInfo struct {
 	HasBIMIEKU bool   `json:",omitempty"`
 	Error      string `json:",omitempty"`
 }
-
-const timeout = 5 * time.Second
 
 // Common DKIM selectors used by popular email providers
 var dkimSelectors = []string{
@@ -96,25 +99,40 @@ func LookupWithOptions(domain string, opts LookupOptions) (*Records, error) {
 	resolver := findResolver()
 	records := &Records{}
 
+	// lookupTXT returns the first TXT record that starts with a version tag.
+	lookupTXT := func(name, qname, version string) string {
+		rr, err := dnsutil.Query(qname, mdns.TypeTXT, resolver)
+		records.Errors.Add(name, err)
+		for _, r := range rr {
+			if txt, ok := r.(*mdns.TXT); ok {
+				val := strings.Join(txt.Txt, "")
+				if strings.HasPrefix(strings.ToLower(val), version) {
+					return val
+				}
+			}
+		}
+		return ""
+	}
+
 	userSelectors := opts.DKIMSelectors
 	if len(userSelectors) == 0 {
 		userSelectors = selectorsFromEnv()
 	}
 
 	// MX
-	if rr, err := query(domain+".", mdns.TypeMX, resolver); err == nil {
-		for _, r := range rr {
-			if mx, ok := r.(*mdns.MX); ok {
-				records.MX = append(records.MX, MXRecord{
-					Host:     strings.TrimSuffix(mx.Mx, "."),
-					Priority: mx.Preference,
-				})
-			}
+	mxRecords, err := dnsutil.Query(domain+".", mdns.TypeMX, resolver)
+	records.Errors.Add("MX", err)
+	for _, r := range mxRecords {
+		if mx, ok := r.(*mdns.MX); ok {
+			records.MX = append(records.MX, MXRecord{
+				Host:     strings.TrimSuffix(mx.Mx, "."),
+				Priority: mx.Preference,
+			})
 		}
-		sort.Slice(records.MX, func(i, j int) bool {
-			return records.MX[i].Priority < records.MX[j].Priority
-		})
 	}
+	sort.Slice(records.MX, func(i, j int) bool {
+		return records.MX[i].Priority < records.MX[j].Priority
+	})
 
 	// SPF — analyze and walk include/redirect chain. AnalyzeSPF collects all
 	// v=spf1 records at the root so multi-record (PermError) is detected.
@@ -126,37 +144,18 @@ func LookupWithOptions(domain string, opts LookupOptions) (*Records, error) {
 		records.SPFAnalysis = analysis
 	}
 
-	// DMARC — TXT record at _dmarc.<domain>
-	if rr, err := query("_dmarc."+domain+".", mdns.TypeTXT, resolver); err == nil {
-		for _, r := range rr {
-			if txt, ok := r.(*mdns.TXT); ok {
-				val := strings.Join(txt.Txt, "")
-				if strings.HasPrefix(strings.ToLower(val), "v=dmarc1") {
-					records.DMARC = val
-					break
-				}
-			}
-		}
-	}
+	records.DMARC = lookupTXT("DMARC", "_dmarc."+domain+".", "v=dmarc1")
 
-	// BIMI — TXT at default._bimi.<domain>
-	if rr, err := query("default._bimi."+domain+".", mdns.TypeTXT, resolver); err == nil {
-		for _, r := range rr {
-			if txt, ok := r.(*mdns.TXT); ok {
-				val := strings.Join(txt.Txt, "")
-				if strings.HasPrefix(strings.ToLower(val), "v=bimi1") {
-					records.BIMI = parseBIMI(val)
-					break
-				}
-			}
-		}
+	if bimi := lookupTXT("BIMI", "default._bimi."+domain+".", "v=bimi1"); bimi != "" {
+		records.BIMI = parseBIMI(bimi)
 	}
 	if records.BIMI != nil && records.BIMI.VMCURL != "" {
 		records.BIMI.VMC = fetchVMC(records.BIMI.VMCURL)
 	}
 
 	// DKIM — probe merged selector list in parallel
-	records.DKIM = lookupDKIM(domain, mergeDKIMSelectors(userSelectors, dkimSelectors), resolver)
+	records.DKIM, err = lookupDKIM(domain, mergeDKIMSelectors(userSelectors, dkimSelectors), resolver)
+	records.Errors.Add("DKIM", err)
 
 	return records, nil
 }
@@ -201,20 +200,25 @@ func mergeDKIMSelectors(user, defaults []string) []string {
 }
 
 // lookupDKIM probes each selector concurrently and returns matching v=DKIM1
-// TXT records in selector-order.
-func lookupDKIM(domain string, selectors []string, resolver string) []DKIMRecord {
+// TXT records in selector-order. The records are valid even if there's an error,
+// which means some selectors couldn't be checked.
+func lookupDKIM(domain string, selectors []string, resolver string) ([]DKIMRecord, error) {
 	if len(selectors) == 0 {
-		return nil
+		return nil, nil
 	}
 	results := make([][]DKIMRecord, len(selectors))
+	errs := make([]error, len(selectors))
 	var wg sync.WaitGroup
 	for i, sel := range selectors {
 		wg.Add(1)
 		go func(i int, sel string) {
 			defer wg.Done()
 			qname := sel + "._domainkey." + domain + "."
-			rr, err := query(qname, mdns.TypeTXT, resolver)
+			rr, err := dnsutil.Query(qname, mdns.TypeTXT, resolver)
 			if err != nil {
+				if !errors.Is(err, dnsutil.ErrNXDomain) {
+					errs[i] = err
+				}
 				return
 			}
 			for _, r := range rr {
@@ -235,31 +239,11 @@ func lookupDKIM(domain string, selectors []string, resolver string) []DKIMRecord
 	for _, r := range results {
 		out = append(out, r...)
 	}
-	return out
-}
-
-func query(name string, qtype uint16, resolver string) ([]mdns.RR, error) {
-	msg := new(mdns.Msg)
-	msg.SetQuestion(name, qtype)
-	msg.RecursionDesired = true
-
-	client := &mdns.Client{Timeout: timeout}
-	resp, _, err := client.Exchange(msg, resolver)
-	if err != nil {
-		return nil, err
+	errs = slices.DeleteFunc(errs, func(err error) bool { return err == nil })
+	if len(errs) > 0 {
+		return out, fmt.Errorf("%d of %d selectors: %w", len(errs), len(selectors), errs[0])
 	}
-	// Retry over TCP when the UDP response is truncated.
-	if resp.Truncated {
-		tcpClient := &mdns.Client{Timeout: timeout, Net: "tcp"}
-		resp, _, err = tcpClient.Exchange(msg, resolver)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if resp.Rcode != mdns.RcodeSuccess {
-		return nil, fmt.Errorf("DNS query failed: %s", mdns.RcodeToString[resp.Rcode])
-	}
-	return resp.Answer, nil
+	return out, nil
 }
 
 func findResolver() string {

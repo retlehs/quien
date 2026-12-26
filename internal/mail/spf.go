@@ -1,10 +1,12 @@
 package mail
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
 	mdns "github.com/miekg/dns"
+	"github.com/retlehs/quien/internal/dnsutil"
 )
 
 // SPFAnalysis holds the parsed/expanded SPF record for a domain.
@@ -281,35 +283,17 @@ func expandSPF(node *SPFNode, fetch SPFLookupFunc, visited map[string]bool, dept
 // and filters for v=spf1. Returns void=true on NXDOMAIN or when no v=spf1
 // record is present.
 func defaultSPFLookup(domain string) ([]string, bool, error) {
-	resolver := findResolver()
 	qname := strings.TrimSuffix(domain, ".") + "."
-
-	msg := new(mdns.Msg)
-	msg.SetQuestion(qname, mdns.TypeTXT)
-	msg.RecursionDesired = true
-
-	client := &mdns.Client{Timeout: timeout}
-	resp, _, err := client.Exchange(msg, resolver)
+	rr, err := dnsutil.Query(qname, mdns.TypeTXT, findResolver())
+	if errors.Is(err, dnsutil.ErrNXDomain) {
+		return nil, true, nil
+	}
 	if err != nil {
 		return nil, false, err
 	}
-	if resp.Truncated {
-		tcpClient := &mdns.Client{Timeout: timeout, Net: "tcp"}
-		resp, _, err = tcpClient.Exchange(msg, resolver)
-		if err != nil {
-			return nil, false, err
-		}
-	}
-	switch resp.Rcode {
-	case mdns.RcodeSuccess:
-	case mdns.RcodeNameError:
-		return nil, true, nil
-	default:
-		return nil, false, fmt.Errorf("DNS query failed: %s", mdns.RcodeToString[resp.Rcode])
-	}
 
 	var spfs []string
-	for _, r := range resp.Answer {
+	for _, r := range rr {
 		if txt, ok := r.(*mdns.TXT); ok {
 			val := strings.Join(txt.Txt, "")
 			if isSPFRecord(val) {

@@ -3,9 +3,9 @@ package dns
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
-	"time"
 
 	mdns "github.com/miekg/dns"
 	"github.com/retlehs/quien/internal/dnsutil"
@@ -23,6 +23,9 @@ type Records struct {
 	PTR        []PTRRecord
 	SOA        *SOARecord
 	DNSSEC     bool
+	// Errors has the record types whose lookup failed. If a type isn't here and
+	// has no records, the domain has none.
+	Errors dnsutil.LookupErrors `json:",omitempty"`
 }
 
 // HTTPSRecord is an HTTPS (SVCB-family) resource record (RFC 9460).
@@ -59,8 +62,6 @@ type SOARecord struct {
 	MinTTL     uint32
 }
 
-const timeout = 5 * time.Second
-
 // LookupIPAddrs queries only A and AAAA records for the given domain.
 func LookupIPAddrs(domain string) (a []string, aaaa []string, err error) {
 	if !strings.HasSuffix(domain, ".") {
@@ -68,7 +69,7 @@ func LookupIPAddrs(domain string) (a []string, aaaa []string, err error) {
 	}
 
 	resolver := findResolver()
-	aRR, aErr := query(domain, mdns.TypeA, resolver)
+	aRR, aErr := dnsutil.Query(domain, mdns.TypeA, resolver)
 	if aErr == nil {
 		for _, r := range aRR {
 			if rec, ok := r.(*mdns.A); ok {
@@ -77,7 +78,7 @@ func LookupIPAddrs(domain string) (a []string, aaaa []string, err error) {
 		}
 	}
 
-	aaaaRR, aaaaErr := query(domain, mdns.TypeAAAA, resolver)
+	aaaaRR, aaaaErr := dnsutil.Query(domain, mdns.TypeAAAA, resolver)
 	if aaaaErr == nil {
 		for _, r := range aaaaRR {
 			if rec, ok := r.(*mdns.AAAA); ok {
@@ -103,102 +104,87 @@ func Lookup(domain string) (*Records, error) {
 	resolver := findResolver()
 	records := &Records{}
 
+	lookup := func(qtype uint16) []mdns.RR {
+		rr, err := dnsutil.Query(domain, qtype, resolver)
+		records.Errors.Add(mdns.TypeToString[qtype], err)
+		return rr
+	}
+
 	// Query each record type
-	if rr, err := query(domain, mdns.TypeA, resolver); err == nil {
-		for _, r := range rr {
-			if a, ok := r.(*mdns.A); ok {
-				records.A = append(records.A, a.A.String())
-			}
+	for _, r := range lookup(mdns.TypeA) {
+		if a, ok := r.(*mdns.A); ok {
+			records.A = append(records.A, a.A.String())
 		}
 	}
 
-	if rr, err := query(domain, mdns.TypeAAAA, resolver); err == nil {
-		for _, r := range rr {
-			if aaaa, ok := r.(*mdns.AAAA); ok {
-				records.AAAA = append(records.AAAA, aaaa.AAAA.String())
-			}
+	for _, r := range lookup(mdns.TypeAAAA) {
+		if aaaa, ok := r.(*mdns.AAAA); ok {
+			records.AAAA = append(records.AAAA, aaaa.AAAA.String())
 		}
 	}
 
-	if rr, err := query(domain, mdns.TypeCNAME, resolver); err == nil {
-		for _, r := range rr {
-			if cname, ok := r.(*mdns.CNAME); ok {
-				records.CNAME = append(records.CNAME, strings.TrimSuffix(cname.Target, "."))
-			}
+	for _, r := range lookup(mdns.TypeCNAME) {
+		if cname, ok := r.(*mdns.CNAME); ok {
+			records.CNAME = append(records.CNAME, strings.TrimSuffix(cname.Target, "."))
 		}
 	}
 
-	if rr, err := query(domain, mdns.TypeHTTPS, resolver); err == nil {
-		records.HTTPS = parseHTTPS(rr)
-	}
+	records.HTTPS = parseHTTPS(lookup(mdns.TypeHTTPS))
 
-	if rr, err := query(domain, mdns.TypeMX, resolver); err == nil {
-		for _, r := range rr {
-			if mx, ok := r.(*mdns.MX); ok {
-				records.MX = append(records.MX, MXRecord{
-					Host:     strings.TrimSuffix(mx.Mx, "."),
-					Priority: mx.Preference,
-				})
-			}
+	for _, r := range lookup(mdns.TypeMX) {
+		if mx, ok := r.(*mdns.MX); ok {
+			records.MX = append(records.MX, MXRecord{
+				Host:     strings.TrimSuffix(mx.Mx, "."),
+				Priority: mx.Preference,
+			})
 		}
-		sort.Slice(records.MX, func(i, j int) bool {
-			return records.MX[i].Priority < records.MX[j].Priority
-		})
 	}
+	sort.Slice(records.MX, func(i, j int) bool {
+		return records.MX[i].Priority < records.MX[j].Priority
+	})
 
-	if rr, err := query(domain, mdns.TypeNS, resolver); err == nil {
-		for _, r := range rr {
-			if ns, ok := r.(*mdns.NS); ok {
-				records.NS = append(records.NS, strings.TrimSuffix(ns.Ns, "."))
-			}
+	for _, r := range lookup(mdns.TypeNS) {
+		if ns, ok := r.(*mdns.NS); ok {
+			records.NS = append(records.NS, strings.TrimSuffix(ns.Ns, "."))
 		}
-		sort.Strings(records.NS)
 	}
+	sort.Strings(records.NS)
 
-	if rr, err := query(domain, mdns.TypeTXT, resolver); err == nil {
-		for _, r := range rr {
-			if txt, ok := r.(*mdns.TXT); ok {
-				records.TXT = append(records.TXT, strings.Join(txt.Txt, ""))
-			}
+	for _, r := range lookup(mdns.TypeTXT) {
+		if txt, ok := r.(*mdns.TXT); ok {
+			records.TXT = append(records.TXT, strings.Join(txt.Txt, ""))
 		}
 	}
 
 	// PTR — reverse DNS for each A/AAAA record
-	for _, ip := range records.A {
-		if host := reverseLookup(ip, resolver); host != "" {
-			records.PTR = append(records.PTR, PTRRecord{IP: ip, Hostname: host})
-		}
-	}
-	for _, ip := range records.AAAA {
-		if host := reverseLookup(ip, resolver); host != "" {
+	for _, ip := range slices.Concat(records.A, records.AAAA) {
+		host, err := reverseLookup(ip, resolver)
+		records.Errors.Add("PTR", err)
+		if host != "" {
 			records.PTR = append(records.PTR, PTRRecord{IP: ip, Hostname: host})
 		}
 	}
 
-	if rr, err := query(domain, mdns.TypeSOA, resolver); err == nil {
-		for _, r := range rr {
-			if soa, ok := r.(*mdns.SOA); ok {
-				admin, err := decodeRNAME(soa.Mbox)
-				if err != nil {
-					admin = strings.TrimSuffix(soa.Mbox, ".")
-				}
-				records.SOA = &SOARecord{
-					PrimaryNS:  strings.TrimSuffix(soa.Ns, "."),
-					AdminEmail: admin,
-					Serial:     soa.Serial,
-					Refresh:    soa.Refresh,
-					Retry:      soa.Retry,
-					Expire:     soa.Expire,
-					MinTTL:     soa.Minttl,
-				}
+	for _, r := range lookup(mdns.TypeSOA) {
+		if soa, ok := r.(*mdns.SOA); ok {
+			admin, err := decodeRNAME(soa.Mbox)
+			if err != nil {
+				admin = strings.TrimSuffix(soa.Mbox, ".")
+			}
+			records.SOA = &SOARecord{
+				PrimaryNS:  strings.TrimSuffix(soa.Ns, "."),
+				AdminEmail: admin,
+				Serial:     soa.Serial,
+				Refresh:    soa.Refresh,
+				Retry:      soa.Retry,
+				Expire:     soa.Expire,
+				MinTTL:     soa.Minttl,
 			}
 		}
 	}
 
 	// DNSSEC — check for DNSKEY records
-	if rr, err := query(domain, mdns.TypeDNSKEY, resolver); err == nil && len(rr) > 0 {
-		records.DNSSEC = true
-	}
+	records.DNSSEC = len(lookup(mdns.TypeDNSKEY)) > 0
 
 	return records, nil
 }
@@ -253,7 +239,7 @@ func IsDelegated(domain string) (bool, error) {
 
 func isDelegated(domain, resolver string) (bool, error) {
 	domain = mdns.Fqdn(domain)
-	resp, err := exchange(domain, mdns.TypeNS, resolver)
+	resp, err := dnsutil.Exchange(domain, mdns.TypeNS, resolver)
 	if err != nil {
 		return false, err
 	}
@@ -294,51 +280,21 @@ func isDelegated(domain, resolver string) (bool, error) {
 	}
 }
 
-func query(domain string, qtype uint16, resolver string) ([]mdns.RR, error) {
-	resp, err := exchange(domain, qtype, resolver)
-	if err != nil {
-		return nil, err
-	}
-	if resp.Rcode != mdns.RcodeSuccess {
-		return nil, fmt.Errorf("DNS query failed: %s", mdns.RcodeToString[resp.Rcode])
-	}
-	return resp.Answer, nil
-}
-
-func exchange(domain string, qtype uint16, resolver string) (*mdns.Msg, error) {
-	msg := new(mdns.Msg)
-	msg.SetQuestion(domain, qtype)
-	msg.RecursionDesired = true
-
-	client := &mdns.Client{Timeout: timeout}
-	resp, _, err := client.Exchange(msg, resolver)
-	if err != nil {
-		return nil, err
-	}
-	// Retry over TCP when the UDP response is truncated.
-	if resp.Truncated {
-		tcpClient := &mdns.Client{Timeout: timeout, Net: "tcp"}
-		resp, _, err = tcpClient.Exchange(msg, resolver)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return resp, nil
-}
-
-func reverseLookup(ip string, resolver string) string {
+func reverseLookup(ip string, resolver string) (string, error) {
 	arpa, err := mdns.ReverseAddr(ip)
 	if err != nil {
-		return ""
+		return "", err
 	}
-	if rr, err := query(arpa, mdns.TypePTR, resolver); err == nil {
-		for _, r := range rr {
-			if ptr, ok := r.(*mdns.PTR); ok {
-				return strings.TrimSuffix(ptr.Ptr, ".")
-			}
+	rr, err := dnsutil.Query(arpa, mdns.TypePTR, resolver)
+	if err != nil {
+		return "", err
+	}
+	for _, r := range rr {
+		if ptr, ok := r.(*mdns.PTR); ok {
+			return strings.TrimSuffix(ptr.Ptr, "."), nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 func findResolver() string {

@@ -535,7 +535,7 @@ func TestAnalyzeSPF_QualifiedInclude(t *testing.T) {
 	}
 }
 
-// startSPFDNSServer spins up a UDP+TCP DNS server and returns its address.
+// startSPFDNSServer spins up a UDP DNS server and returns its address.
 // Each handler call serves whatever TXT records are configured for the
 // queried name. Names not in the map return NXDOMAIN.
 func startSPFDNSServer(t *testing.T, records map[string][]string) string {
@@ -543,12 +543,6 @@ func startSPFDNSServer(t *testing.T, records map[string][]string) string {
 
 	udpConn, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
-		t.Fatal(err)
-	}
-	addr := udpConn.LocalAddr().String()
-	tcpLn, err := net.Listen("tcp", addr)
-	if err != nil {
-		_ = udpConn.Close()
 		t.Fatal(err)
 	}
 
@@ -576,14 +570,9 @@ func startSPFDNSServer(t *testing.T, records map[string][]string) string {
 	})
 
 	udpServer := &mdns.Server{PacketConn: udpConn, Handler: handler, Net: "udp"}
-	tcpServer := &mdns.Server{Listener: tcpLn, Handler: handler, Net: "tcp"}
 	go func() { _ = udpServer.ActivateAndServe() }()
-	go func() { _ = tcpServer.ActivateAndServe() }()
-	t.Cleanup(func() {
-		_ = udpServer.Shutdown()
-		_ = tcpServer.Shutdown()
-	})
-	return addr
+	t.Cleanup(func() { _ = udpServer.Shutdown() })
+	return udpConn.LocalAddr().String()
 }
 
 // withSPFResolver swaps the package-level resolver lookup for the duration

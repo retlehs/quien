@@ -198,7 +198,7 @@ func row(label, value string) string {
 
 	// Word-wrap: split into lines that fit
 	indent := strings.Repeat(" ", labelWidth+gutter)
-	lines := wrapText(value, maxVal)
+	lines := strings.Split(lipgloss.Wrap(value, maxVal, ""), "\n")
 	var b strings.Builder
 	for i, line := range lines {
 		if i == 0 {

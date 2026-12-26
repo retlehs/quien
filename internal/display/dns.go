@@ -2,6 +2,8 @@ package display
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -134,12 +136,20 @@ func RenderDNS(records *dns.Records, nsResolutions []dnsutil.HostResolution) str
 	if records.DNSSEC {
 		dnssecVal := lipgloss.NewStyle().Foreground(green).Render("signed")
 		b.WriteString(row("DNSSEC", dnssecVal))
+	} else if records.Errors["DNSKEY"] != "" {
+		b.WriteString(row("DNSSEC", dimStyle.Render("unknown")))
 	} else {
 		dnssecVal := dimStyle.Render("unsigned")
 		b.WriteString(row("DNSSEC", dnssecVal))
 	}
 
-	if !hasRecords {
+	if len(records.Errors) > 0 {
+		b.WriteString("\n")
+		b.WriteString(section("Failed lookups"))
+		for _, recordType := range slices.Sorted(maps.Keys(records.Errors)) {
+			b.WriteString(row(recordType, notFoundStyle.Render(records.Errors[recordType])))
+		}
+	} else if !hasRecords {
 		b.WriteString(dimStyle.Render("  No records found"))
 		b.WriteString("\n")
 	}

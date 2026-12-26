@@ -3,7 +3,6 @@ package cmd
 import (
 	"fmt"
 
-	"github.com/retlehs/quien/internal/retry"
 	"github.com/retlehs/quien/internal/tlsinfo"
 	"github.com/spf13/cobra"
 )
@@ -18,9 +17,7 @@ var tlsCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		cert, err := retry.Do(func() (*tlsinfo.CertInfo, error) {
-			return tlsinfo.Lookup(domain)
-		})
+		cert, err := tlsinfo.LookupWithFallback(domain)
 		if err != nil {
 			return fmt.Errorf("TLS lookup failed: %w", err)
 		}

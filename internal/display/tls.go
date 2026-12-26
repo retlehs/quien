@@ -15,6 +15,14 @@ func RenderTLS(cert *tlsinfo.CertInfo) string {
 	b.WriteString(domainSectionTitle("SSL/TLS Certificate"))
 	b.WriteString("\n\n")
 
+	if cert.ApexError != "" {
+		b.WriteString(row("Host", nsStyle.Render(cert.Host)))
+		apex := strings.TrimPrefix(cert.Host, "www.")
+		b.WriteString(row("Warning", warnStyle.Render("Couldn't reach "+apex+" on port 443")))
+		b.WriteString(row("Error", notFoundStyle.Render(cert.ApexError)))
+		b.WriteString("\n")
+	}
+
 	b.WriteString(row("Subject", cert.Subject))
 	b.WriteString(row("Issuer", cert.Issuer))
 	b.WriteString(row("Algorithm", cert.SigAlgo))

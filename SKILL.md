@@ -43,6 +43,8 @@ All subcommands output JSON. Use `quien all` when you need a complete picture.
 
 `No match for domain ...` on stderr means the registry has no record of the domain. Any other error means the lookup failed, so don't report the domain as unregistered. `quien all` omits `whois` in both cases.
 
+If a registered domain (not a subdomain) can't be reached on port 443, `quien tls` and `quien all` try its `www` host. `ApexError` is then why the domain itself failed, and the certificate is for `Host`. Report both.
+
 `CAA` records are inherited. If `CAAFrom` is set, they come from that domain instead of the one looked up.
 
 An `Errors` field in DNS or mail output maps each failed lookup to its error. Don't report those records as missing. `DNSKEY` there means the DNSSEC status is unknown. SPF errors are in `SPFAnalysis.Errors`, or in `Error` on a node under `Root` for a failed include. These commands exit 0 even if every lookup fails.

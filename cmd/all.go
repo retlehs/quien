@@ -74,7 +74,7 @@ var allCmd = &cobra.Command{
 		}
 
 		// TLS
-		if cert, err := retry.Do(func() (*tlsinfo.CertInfo, error) { return tlsinfo.Lookup(input) }); err == nil {
+		if cert, err := tlsinfo.LookupWithFallback(input); err == nil {
 			result.TLS = cert
 		}
 

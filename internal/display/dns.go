@@ -5,7 +5,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"unicode"
 
 	"charm.land/lipgloss/v2"
 	"github.com/retlehs/quien/internal/dns"
@@ -122,11 +121,11 @@ func RenderDNS(records *dns.Records, nsResolutions []dnsutil.HostResolution) str
 			b.WriteString(row("", dimStyle.Render("from "+records.CAAFrom)))
 		}
 		for _, caa := range records.CAA {
-			value := nsStyle.Render(printable(caa.Value))
+			value := nsStyle.Render(caa.Value)
 			if caa.Flag&128 != 0 {
 				value += " " + dimStyle.Render("(critical)")
 			}
-			b.WriteString(row(printable(caa.Tag), value))
+			b.WriteString(row(caa.Tag, value))
 		}
 	}
 
@@ -172,17 +171,6 @@ func RenderDNS(records *dns.Records, nsResolutions []dnsutil.HostResolution) str
 	}
 
 	return b.String()
-}
-
-// printable replaces characters that could change how the terminal displays the
-// text around them. The DNS library escapes them in TXT records, but not CAA.
-func printable(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsPrint(r) {
-			return r
-		}
-		return unicode.ReplacementChar
-	}, s)
 }
 
 // renderHTTPSRecord renders a single HTTPS (SVCB) record. Priority 0 is alias

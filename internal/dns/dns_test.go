@@ -255,6 +255,20 @@ func TestLookupCAA(t *testing.T) {
 				Hdr:    mdns.RR_Header{Name: name, Rrtype: mdns.TypeCNAME, Class: mdns.ClassINET, Ttl: 60},
 				Target: "www.other.example.",
 			}}
+		case "unresolved.example.test.", "loop.example.test.":
+			// The resolver leaves the CNAME for the client to follow.
+			target := "own-caa.example."
+			if name == "loop.example.test." {
+				target = name
+			}
+			m.Answer = []mdns.RR{&mdns.CNAME{
+				Hdr:    mdns.RR_Header{Name: name, Rrtype: mdns.TypeCNAME, Class: mdns.ClassINET, Ttl: 60},
+				Target: target,
+			}}
+		case "own-caa.example.":
+			m.Answer = []mdns.RR{caa(name, "issue", "target.example")}
+		case "binary.test.":
+			m.Answer = []mdns.RR{caa(name, "issue", "a\\\\b\n\x1b\xff")} // sent as a\b
 		case "other.example.":
 			m.Answer = []mdns.RR{caa(name, "issue", "wrong.example")}
 		case "test.":
@@ -282,6 +296,9 @@ func TestLookupCAA(t *testing.T) {
 		{"a.b.example.test.", all, "example.test", ""},
 		{"alias.other.test.", []CAARecord{{128, "issue", "a.example"}}, "example.test", ""},
 		{"alias.example.test.", all, "example.test", ""}, // not the target's parent
+		{"unresolved.example.test.", []CAARecord{{128, "issue", "target.example"}}, "own-caa.example", ""},
+		{"loop.example.test.", nil, "", "too many CNAMEs"},
+		{"binary.test.", []CAARecord{{128, "issue", `a\\b\010\027\255`}}, "", ""},
 		{"missing.example.test.", all, "example.test", ""},
 		{"www.missing.example.test.", all, "example.test", ""},
 		{"none.test.", tld, "test", ""},

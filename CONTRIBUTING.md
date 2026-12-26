@@ -33,26 +33,26 @@ Use a fake value rather than building with the old hash: if the old Go modules a
 
 ## Bumping the Go toolchain
 
-The Go version lives in two coupled places that **must move together**:
+The Go version lives in two coupled places that need to stay compatible:
 
-1. The `go` directive in `go.mod`.
-2. The flake's `nixpkgs` input in `flake.nix`, which supplies the Go compiler used by `nix build`. It is pinned to a stable channel (e.g. `nixos-26.05`).
+1. `go.mod`: the `go` directive is the minimum version needed to build quien, and the `toolchain` line is the version we develop and release with. Keep the minimum at `X.Y.0` unless the code or a dependency needs a later patch, so the flake still builds for people who override `nixpkgs` with a channel on an older patch.
+2. The flake's `nixpkgs` input in `flake.nix`, which supplies the Go compiler used by `nix build`. It follows `nixos-unstable`, because stable channels can lag behind the latest Go release or default to an older one; `flake.lock` pins the exact commit.
 
-The release process doesn't touch the `nixpkgs` input, so the toolchain only moves when you bump it by hand:
+Renovate bumps the `toolchain` line (patch releases merge automatically), but nothing updates the `nixpkgs` input, so the flake's Go version only moves when you bump it by hand:
 
-1. Check which channel actually ships the Go version you want — a stable release branch sometimes carries a newer patch than `nixpkgs-unstable`:
+1. Check that the channel ships the Go version you want:
    ```sh
-   nix eval --raw github:NixOS/nixpkgs/nixos-26.05#go.version
+   nix eval --raw github:NixOS/nixpkgs/nixos-unstable#go.version
    ```
-2. Update the directive (`go mod edit -go=1.26.4`) and, if needed, point `inputs.nixpkgs.url` at the channel that has it.
+2. Update `go.mod` (`go mod edit -go=1.27.0 -toolchain=go1.27.5`) and, if needed, point `inputs.nixpkgs.url` at another channel that has it.
 3. Re-lock and recompute the vendor hash (see *Bumping dependencies* above):
    ```sh
-   nix flake update
+   nix flake update nixpkgs
    nix build .#default
    ```
 4. Verify: `go build ./... && go test ./... && nix build .#default`.
 
-If `go.mod` requires a newer Go than the pinned `nixpkgs` provides, `nix build` fails because the sandbox can't download a toolchain — that's the symptom of the two having drifted apart.
+If the `go` directive requires a newer Go than the pinned `nixpkgs` provides, `nix build` fails because the sandbox can't download a toolchain — that's the symptom of the two having drifted apart.
 
 ## Releasing
 

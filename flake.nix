@@ -1,6 +1,6 @@
 {
   description = "A better whois and domain intelligence toolkit";
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
   inputs.flake-utils.url = "github:numtide/flake-utils";
 
   outputs = {
@@ -19,7 +19,7 @@
               buildGoModule (finalAttrs: {
                 pname = "quien";
                 version = "0.12.0";
-                vendorHash = "sha256-zO/ygnpzPKZkLvpMb278DZJHwYlTfJ9OVIApsr9Q9BY=";
+                vendorHash = "sha256-OaVDmzR606f+KgIxcvg/o07QtxUhE0WOwR+mCm1CddE=";
                 src = ./.;
 
                 env.CGO_ENABLED = 0;

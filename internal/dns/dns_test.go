@@ -118,7 +118,7 @@ func TestQueryUDPSuccessSkipsTCPFallback(t *testing.T) {
 func TestParseHTTPS(t *testing.T) {
 	hdr := mdns.RR_Header{Name: "example.com.", Rrtype: mdns.TypeHTTPS, Class: mdns.ClassINET, Ttl: 300}
 
-	service := &mdns.HTTPS{SVCB: mdns.SVCB{
+	service := &mdns.HTTPS{
 		Hdr:      hdr,
 		Priority: 2,
 		Target:   ".",
@@ -129,13 +129,11 @@ func TestParseHTTPS(t *testing.T) {
 			&mdns.SVCBIPv6Hint{Hint: []net.IP{net.ParseIP("2001:db8::1")}},
 			&mdns.SVCBECHConfig{ECH: []byte{0x00, 0x01}},
 			&mdns.SVCBMandatory{Code: []mdns.SVCBKey{mdns.SVCB_ALPN}},
-		},
-	}}
-	alias := &mdns.HTTPS{SVCB: mdns.SVCB{
+		}}
+	alias := &mdns.HTTPS{
 		Hdr:      hdr,
 		Priority: 0,
-		Target:   "svc.example.net.",
-	}}
+		Target:   "svc.example.net."}
 
 	// Pass the higher-priority record first to confirm sorting by priority.
 	got := parseHTTPS([]mdns.RR{service, alias})

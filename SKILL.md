@@ -43,6 +43,8 @@ All subcommands output JSON. Use `quien all` when you need a complete picture.
 
 `No match for domain ...` on stderr means the registry has no record of the domain. Any other error means the lookup failed, so don't report the domain as unregistered. `quien all` omits `whois` in both cases.
 
+An `Errors` field in DNS or mail output maps each failed lookup to its error. Don't report those records as missing. `DNSKEY` there means the DNSSEC status is unknown. SPF errors are in `SPFAnalysis.Errors`, or in `Error` on a node under `Root` for a failed include. These commands exit 0 even if every lookup fails.
+
 ## When to use
 
 | User asks about | Command |

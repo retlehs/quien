@@ -53,9 +53,10 @@ func RenderMail(records *mail.Records, mxResolutions []dnsutil.HostResolution, s
 				}
 			}
 		}
-	} else {
+	} else if records.Errors["MX"] == "" {
 		b.WriteString(row("", notFoundStyle.Render("No MX records found")))
 	}
+	renderLookupError(&b, records.Errors["MX"])
 
 	// SPF
 	b.WriteString("\n")
@@ -68,9 +69,10 @@ func RenderMail(records *mail.Records, mxResolutions []dnsutil.HostResolution, s
 	if records.DMARC != "" {
 		b.WriteString(row("Status", foundStyle.Render("found")))
 		b.WriteString(wrapRecord(records.DMARC))
-	} else {
+	} else if records.Errors["DMARC"] == "" {
 		b.WriteString(row("Status", notFoundStyle.Render("not found")))
 	}
+	renderLookupError(&b, records.Errors["DMARC"])
 
 	// DKIM
 	b.WriteString("\n")
@@ -81,9 +83,10 @@ func RenderMail(records *mail.Records, mxResolutions []dnsutil.HostResolution, s
 			b.WriteString(row("Selector", sel))
 			b.WriteString(wrapRecord(dk.Value))
 		}
-	} else {
+	} else if records.Errors["DKIM"] == "" {
 		b.WriteString(row("Status", dimStyle.Render("no records found for checked selectors")))
 	}
+	renderLookupError(&b, records.Errors["DKIM"])
 
 	// BIMI
 	b.WriteString("\n")
@@ -99,11 +102,20 @@ func RenderMail(records *mail.Records, mxResolutions []dnsutil.HostResolution, s
 		} else {
 			b.WriteString(row("VMC", dimStyle.Render("not advertised")))
 		}
-	} else {
+	} else if records.Errors["BIMI"] == "" {
 		b.WriteString(row("Status", notFoundStyle.Render("not found")))
 	}
+	renderLookupError(&b, records.Errors["BIMI"])
 
 	return b.String()
+}
+
+// renderLookupError writes a row for a failed lookup, so it isn't mistaken for
+// a missing record. It writes nothing if err is empty.
+func renderLookupError(b *strings.Builder, err string) {
+	if err != "" {
+		b.WriteString(row("Error", notFoundStyle.Render(err)))
+	}
 }
 
 func renderVMC(b *strings.Builder, vmc *mail.VMCInfo) {
@@ -143,11 +155,12 @@ var (
 
 func renderSPF(b *strings.Builder, raw string, a *mail.SPFAnalysis, depth int) {
 	if raw == "" && (a == nil || len(a.Records) == 0) {
-		b.WriteString(row("Status", notFoundStyle.Render("not found")))
-		if a != nil {
-			for _, e := range a.Errors {
-				b.WriteString(row("Error", notFoundStyle.Render(e)))
-			}
+		if a == nil || len(a.Errors) == 0 {
+			b.WriteString(row("Status", notFoundStyle.Render("not found")))
+			return
+		}
+		for _, e := range a.Errors {
+			renderLookupError(b, e)
 		}
 		return
 	}

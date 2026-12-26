@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/retlehs/quien/internal/resolver"
 	"github.com/retlehs/quien/internal/retry"
+	"golang.org/x/net/publicsuffix"
 )
 
 type CertInfo struct {
@@ -61,10 +61,7 @@ func lookupWithFallback(domain string, lookup func(string) (*CertInfo, error)) (
 // tryWWW looks up the www host of a domain that couldn't be reached. It returns
 // apexErr if the domain isn't one that would have a www host.
 func tryWWW(domain string, apexErr error, lookup func(string) (*CertInfo, error)) (*CertInfo, error) {
-	if net.ParseIP(domain) != nil || strings.HasPrefix(domain, "www.") {
-		return nil, apexErr
-	}
-	if registrable, err := resolver.RegistrableDomain(domain); err != nil || registrable != domain {
+	if strings.HasPrefix(domain, "www.") || !isRegisteredDomain(domain) {
 		return nil, apexErr
 	}
 
@@ -78,6 +75,22 @@ func tryWWW(domain string, apexErr error, lookup func(string) (*CertInfo, error)
 	}
 	cert.ApexError = apexErr.Error()
 	return cert, nil
+}
+
+// isRegisteredDomain reports whether a domain is directly below a registry's
+// suffix, like example.co.uk. Unlike resolver.RegistrableDomain, it doesn't
+// count shared hosting suffixes like s3.amazonaws.com, which are subdomains.
+func isRegisteredDomain(domain string) bool {
+	suffix, icann := publicsuffix.PublicSuffix(domain)
+	for !icann {
+		_, parent, ok := strings.Cut(suffix, ".")
+		if !ok {
+			return false // unknown TLD or an IP address
+		}
+		suffix, icann = publicsuffix.PublicSuffix(parent)
+	}
+	label, ok := strings.CutSuffix(domain, "."+suffix)
+	return ok && !strings.Contains(label, ".")
 }
 
 // isUnreachable reports whether an error happened before connecting, including

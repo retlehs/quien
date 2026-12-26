@@ -63,6 +63,7 @@ func TestTryWWW(t *testing.T) {
 		{name: "www has a bad certificate", domain: "example.com", wwwErr: badCert, wantErr: "dial: apex timeout; www.example.com: certificate has expired"},
 		{name: "subdomain", domain: "mail.example.com", wantErr: "dial: apex timeout"},
 		{name: "registrable name starting with www", domain: "www.com", wantErr: "dial: apex timeout"},
+		{name: "hosting suffix", domain: "s3.amazonaws.com", wantErr: "dial: apex timeout"},
 		{name: "IP address", domain: "192.0.2.1", wantErr: "dial: apex timeout"},
 	}
 	for _, tt := range tests {
@@ -86,6 +87,31 @@ func TestTryWWW(t *testing.T) {
 				t.Errorf("got %+v, want host %q and the apex error", cert, tt.wantHost)
 			}
 		})
+	}
+}
+
+func TestIsRegisteredDomain(t *testing.T) {
+	for domain, want := range map[string]bool{
+		"example.com":         true,
+		"example.co.uk":       true,
+		"xn--bcher-kva.de":    true,
+		"github.io":           true, // a registered domain that's also a hosting suffix
+		"amazonaws.com":       true,
+		"mail.example.com":    false,
+		"foo.github.io":       false,
+		"s3.amazonaws.com":    false,
+		"foo.run.app":         false,
+		"foo.r.appspot.com":   false,
+		"com":                 false,
+		"co.uk":               false,
+		"example.unknown-tld": false,
+		"localhost":           false,
+		"192.0.2.1":           false,
+		"2001:db8::1":         false,
+	} {
+		if got := isRegisteredDomain(domain); got != want {
+			t.Errorf("isRegisteredDomain(%q) = %v, want %v", domain, got, want)
+		}
 	}
 }
 

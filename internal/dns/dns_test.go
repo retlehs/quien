@@ -3,6 +3,7 @@ package dns
 import (
 	"net"
 	"slices"
+	"strings"
 	"testing"
 
 	mdns "github.com/miekg/dns"
@@ -223,5 +224,102 @@ func TestLookupReportsFailures(t *testing.T) {
 	}
 	if len(records.Errors) != 0 {
 		t.Errorf("Errors = %v, want none for a name that doesn't exist", records.Errors)
+	}
+}
+
+func TestLookupCAA(t *testing.T) {
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := mdns.HandlerFunc(func(w mdns.ResponseWriter, r *mdns.Msg) {
+		m := new(mdns.Msg)
+		m.SetReply(r)
+		caa := func(owner, tag, value string) *mdns.CAA {
+			return &mdns.CAA{
+				Hdr:  mdns.RR_Header{Name: owner, Rrtype: mdns.TypeCAA, Class: mdns.ClassINET, Ttl: 60},
+				Flag: 128, Tag: tag, Value: value,
+			}
+		}
+		switch name := strings.ToLower(r.Question[0].Name); name {
+		case "example.test.":
+			m.Answer = []mdns.RR{caa(name, "issuewild", ";"), caa(name, "issue", "b.example"), caa(name, "issue", "a.example")}
+		case "alias.other.test.":
+			m.Answer = []mdns.RR{&mdns.CNAME{
+				Hdr:    mdns.RR_Header{Name: name, Rrtype: mdns.TypeCNAME, Class: mdns.ClassINET, Ttl: 60},
+				Target: "example.test.",
+			}, caa("example.test.", "issue", "a.example")}
+		case "alias.example.test.":
+			// The target has no records, but its parent does.
+			m.Answer = []mdns.RR{&mdns.CNAME{
+				Hdr:    mdns.RR_Header{Name: name, Rrtype: mdns.TypeCNAME, Class: mdns.ClassINET, Ttl: 60},
+				Target: "www.other.example.",
+			}}
+		case "other.example.":
+			m.Answer = []mdns.RR{caa(name, "issue", "wrong.example")}
+		case "test.":
+			m.Answer = []mdns.RR{caa(name, "issue", "tld.example")}
+		case "broken.test.":
+			m.Rcode = mdns.RcodeServerFailure
+		case "missing.example.test.":
+			m.Rcode = mdns.RcodeNameError
+		}
+		_ = w.WriteMsg(m)
+	})
+	server := &mdns.Server{PacketConn: conn, Handler: handler, Net: "udp"}
+	go func() { _ = server.ActivateAndServe() }()
+	t.Cleanup(func() { _ = server.Shutdown() })
+
+	tld := []CAARecord{{128, "issue", "tld.example"}}
+	all := []CAARecord{{128, "issue", "a.example"}, {128, "issue", "b.example"}, {128, "issuewild", ";"}}
+	tests := []struct {
+		domain  string
+		want    []CAARecord
+		from    string
+		wantErr string
+	}{
+		{"example.test.", all, "", ""},
+		{"a.b.example.test.", all, "example.test", ""},
+		{"alias.other.test.", []CAARecord{{128, "issue", "a.example"}}, "example.test", ""},
+		{"alias.example.test.", all, "example.test", ""}, // not the target's parent
+		{"missing.example.test.", all, "example.test", ""},
+		{"www.missing.example.test.", all, "example.test", ""},
+		{"none.test.", tld, "test", ""},
+		{"none.invalid.", nil, "", ""},
+		{"broken.test.", nil, "", "DNS query failed: SERVFAIL"},
+		{"sub.broken.test.", nil, "", "broken.test: DNS query failed: SERVFAIL"},
+	}
+	for _, tt := range tests {
+		got, from, err := lookupCAA(tt.domain, conn.LocalAddr().String())
+		gotErr := ""
+		if err != nil {
+			gotErr = err.Error()
+		}
+		if !slices.Equal(got, tt.want) || from != tt.from || gotErr != tt.wantErr {
+			t.Errorf("lookupCAA(%q) = %v, %q, %q; want %v, %q, %q", tt.domain, got, from, gotErr, tt.want, tt.from, tt.wantErr)
+		}
+	}
+
+	t.Setenv(dnsutil.ResolverEnvVar, conn.LocalAddr().String())
+	records, err := Lookup("Example.test") // owner names can differ in case
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(records.CAA, all) || records.CAAFrom != "" {
+		t.Errorf("Lookup: CAA = %v from %q, want %v", records.CAA, records.CAAFrom, all)
+	}
+	records, err = Lookup("www.example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(records.CAA, all) || records.CAAFrom != "example.test" {
+		t.Errorf("Lookup: CAA = %v from %q, want %v from example.test", records.CAA, records.CAAFrom, all)
+	}
+	records, err = Lookup("broken.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if records.Errors["CAA"] == "" {
+		t.Error("Lookup should report a failed CAA lookup")
 	}
 }

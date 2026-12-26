@@ -2,6 +2,7 @@ package rdap
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -41,8 +42,12 @@ type rdapDNSSEC struct {
 
 const timeout = 10 * time.Second
 
+// ErrNotFound means the registry's RDAP server has no record of the domain.
+var ErrNotFound = errors.New("domain not found in RDAP")
+
 // Query performs an RDAP lookup for the given domain.
-// Returns nil, nil if RDAP is not available for this TLD.
+// Returns nil, nil if RDAP is not available for this TLD, and ErrNotFound if
+// the registry has no record of the domain.
 func Query(domain string) (*model.DomainInfo, error) {
 	parts := strings.Split(domain, ".")
 	tld := parts[len(parts)-1]
@@ -59,15 +64,22 @@ func Query(domain string) (*model.DomainInfo, error) {
 
 	url := baseURL + "domain/" + domain
 
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("creating RDAP request: %w", err)
+	}
+	// Some servers, including .kr, return 404 for every domain without this.
+	req.Header.Set("Accept", "application/rdap+json")
+
 	client := &http.Client{Timeout: timeout}
-	resp, err := client.Get(url)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("RDAP request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == 404 {
-		return nil, fmt.Errorf("domain not found in RDAP")
+		return nil, ErrNotFound
 	}
 	if resp.StatusCode != 200 {
 		return nil, fmt.Errorf("RDAP returned status %d", resp.StatusCode)

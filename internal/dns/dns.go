@@ -244,7 +244,53 @@ func parseHTTPS(rr []mdns.RR) []HTTPSRecord {
 	return out
 }
 
+// IsDelegated reports whether a domain has nameservers in DNS. An error means
+// the answer is unknown.
+func IsDelegated(domain string) (bool, error) {
+	return isDelegated(domain, findResolver())
+}
+
+func isDelegated(domain, resolver string) (bool, error) {
+	domain = mdns.Fqdn(domain)
+	resp, err := exchange(domain, mdns.TypeNS, resolver)
+	if err != nil {
+		return false, err
+	}
+	// An SOA for the domain itself means it has its own zone, even if its
+	// nameservers don't answer NS queries properly.
+	for _, rr := range resp.Ns {
+		if soa, ok := rr.(*mdns.SOA); ok && strings.EqualFold(soa.Hdr.Name, domain) {
+			return true, nil
+		}
+	}
+	switch resp.Rcode {
+	case mdns.RcodeNameError:
+		return false, nil
+	case mdns.RcodeSuccess:
+		for _, rr := range resp.Answer {
+			if _, ok := rr.(*mdns.NS); ok {
+				return true, nil
+			}
+		}
+		return false, nil
+	default:
+		// SERVFAIL is common for registered domains with broken nameservers.
+		return false, fmt.Errorf("DNS query failed: %s", mdns.RcodeToString[resp.Rcode])
+	}
+}
+
 func query(domain string, qtype uint16, resolver string) ([]mdns.RR, error) {
+	resp, err := exchange(domain, qtype, resolver)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Rcode != mdns.RcodeSuccess {
+		return nil, fmt.Errorf("DNS query failed: %s", mdns.RcodeToString[resp.Rcode])
+	}
+	return resp.Answer, nil
+}
+
+func exchange(domain string, qtype uint16, resolver string) (*mdns.Msg, error) {
 	msg := new(mdns.Msg)
 	msg.SetQuestion(domain, qtype)
 	msg.RecursionDesired = true
@@ -262,10 +308,7 @@ func query(domain string, qtype uint16, resolver string) ([]mdns.RR, error) {
 			return nil, err
 		}
 	}
-	if resp.Rcode != mdns.RcodeSuccess {
-		return nil, fmt.Errorf("DNS query failed: %s", mdns.RcodeToString[resp.Rcode])
-	}
-	return resp.Answer, nil
+	return resp, nil
 }
 
 func reverseLookup(ip string, resolver string) string {

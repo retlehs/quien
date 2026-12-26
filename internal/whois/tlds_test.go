@@ -10,9 +10,9 @@ func TestTLDQueryFormat(t *testing.T) {
 		domain string
 		want   string
 	}{
-		{"example.de", "-T dn example.de"}, // DENIC requires -T dn
-		{"google.co.jp", "google.co.jp/e"}, // JPRS needs /e for English
-		{"example.com", "example.com"},     // .com has no queryFormat override
+		{"example.de", "-T dn,ace example.de"}, // DENIC requires -T dn, and ace for IDNs
+		{"google.co.jp", "google.co.jp/e"},     // JPRS needs /e for English
+		{"example.com", "example.com"},         // .com has no queryFormat override
 		{"example.invalidtld", "example.invalidtld"},
 	}
 	for _, tt := range tests {

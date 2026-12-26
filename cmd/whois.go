@@ -26,7 +26,7 @@ var whoisCmd = &cobra.Command{
 		}
 		info, err := resolver.Lookup(input)
 		if err != nil {
-			return fmt.Errorf("WHOIS lookup failed: %w", err)
+			return domainLookupError(cmd, "WHOIS lookup failed", err)
 		}
 		return printJSON(info)
 	},

@@ -67,7 +67,7 @@ var rootCmd = &cobra.Command{
 			if !submitted {
 				return nil
 			}
-			return runLookup(input, isIP)
+			return runLookup(cmd, input, isIP)
 		}
 
 		input, err := normalizeDomain(args[0])
@@ -87,18 +87,18 @@ var rootCmd = &cobra.Command{
 			} else {
 				info, err := resolver.Lookup(input)
 				if err != nil {
-					return fmt.Errorf("lookup failed: %w", err)
+					return domainLookupError(cmd, "lookup failed", err)
 				}
 				fmt.Println(display.RenderJSON(*info))
 			}
 			return nil
 		}
 
-		return runLookup(input, isIP)
+		return runLookup(cmd, input, isIP)
 	},
 }
 
-func runLookup(input string, isIP bool) error {
+func runLookup(cmd *cobra.Command, input string, isIP bool) error {
 	if !isIP {
 		normalized, err := normalizeDomain(input)
 		if err != nil {
@@ -133,7 +133,7 @@ func runLookup(input string, isIP bool) error {
 	} else {
 		info, err := resolver.Lookup(input)
 		if err != nil {
-			return fmt.Errorf("lookup failed: %w", err)
+			return domainLookupError(cmd, "lookup failed", err)
 		}
 		display.Render(*info)
 	}

@@ -53,6 +53,8 @@ var allCmd = &cobra.Command{
 		if info, err := resolver.Lookup(input); err == nil {
 			var w any = info
 			result.WHOIS = &w
+		} else {
+			printNoMatch(cmd, err)
 		}
 
 		// DNS

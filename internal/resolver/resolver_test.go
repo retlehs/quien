@@ -1,11 +1,13 @@
 package resolver
 
 import (
+	"errors"
 	"reflect"
 	"testing"
 	"time"
 
 	"github.com/retlehs/quien/internal/model"
+	"github.com/retlehs/quien/internal/rdap"
 )
 
 func TestMergeFromWhois_FillsEmptyFields(t *testing.T) {
@@ -123,5 +125,77 @@ func TestMergeFromWhois_EmptyWhoisIsNoOp(t *testing.T) {
 
 	if !reflect.DeepEqual(*info, before) {
 		t.Errorf("empty WHOIS modified info: got %+v, want %+v", *info, before)
+	}
+}
+
+func TestCombine(t *testing.T) {
+	const domain = "example.dev"
+	const refused = "Requests of this client are not permitted."
+	dialErr := errors.New("no such host")
+	record := &model.DomainInfo{DomainName: domain}
+
+	const (
+		found = iota
+		notFound
+		inconclusive
+	)
+	tests := []struct {
+		name      string
+		rdapInfo  *model.DomainInfo
+		rdapErr   error
+		whoisRaw  string
+		whoisErr  error
+		delegated bool
+		dnsErr    error
+		want      int
+	}{
+		{name: "RDAP record, WHOIS unreachable", rdapInfo: record, whoisErr: dialErr, want: found},
+		{name: "RDAP record beats WHOIS not found", rdapInfo: record, whoisRaw: "No match", want: found},
+		{name: "RDAP not found, WHOIS record", rdapErr: rdap.ErrNotFound, whoisRaw: "Registrar: Example Inc.", want: found},
+
+		{name: "RDAP not found, WHOIS unreachable", rdapErr: rdap.ErrNotFound, whoisErr: dialErr, want: notFound},
+		{name: "RDAP not found, WHOIS refused", rdapErr: rdap.ErrNotFound, whoisRaw: refused, want: notFound},
+		{name: "WHOIS not found", whoisRaw: "Status: AVAILABLE", want: notFound},
+
+		{name: "RDAP not found, WHOIS has parent record", rdapErr: rdap.ErrNotFound, whoisRaw: "Domain: DEV\nRegistrar: Example Inc.", want: notFound},
+		{name: "RDAP not found, WHOIS has parent record, delegated", rdapErr: rdap.ErrNotFound, whoisRaw: "Domain: dev\nRegistrar: Example Inc.", delegated: true, want: inconclusive},
+		{name: "WHOIS has parent record", whoisRaw: "Domain: dev\nRegistrar: Example Inc.", want: inconclusive},
+		{name: "RDAP not found, WHOIS unreachable, delegated", rdapErr: rdap.ErrNotFound, whoisErr: dialErr, delegated: true, want: inconclusive},
+		{name: "RDAP not found, WHOIS refused, delegated", rdapErr: rdap.ErrNotFound, whoisRaw: refused, delegated: true, want: inconclusive},
+		{name: "WHOIS not found, delegated", whoisRaw: "not found", delegated: true, want: inconclusive},
+		{name: "WHOIS not found, DNS failed", whoisRaw: "not found", dnsErr: errors.New("SERVFAIL"), want: inconclusive},
+		{name: "WHOIS refused", whoisRaw: refused, want: inconclusive},
+		{name: "WHOIS unreachable", whoisErr: dialErr, want: inconclusive},
+		{name: "RDAP failed, WHOIS unreachable", rdapErr: errors.New("RDAP returned status 500"), whoisErr: dialErr, want: inconclusive},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isDelegated := func(string) (bool, error) { return tt.delegated, tt.dnsErr }
+			info, err := combine(domain, tt.rdapInfo, tt.rdapErr, tt.whoisRaw, tt.whoisErr, isDelegated)
+
+			got := inconclusive
+			if err == nil && info != nil {
+				got = found
+			} else if e, ok := errors.AsType[*NotFoundError](err); ok {
+				got = notFound
+				if e.Domain != domain {
+					t.Errorf("Domain = %q, want %q", e.Domain, domain)
+				}
+			}
+			if got != tt.want {
+				t.Errorf("got %d, want %d (info: %v, err: %v)", got, tt.want, info, err)
+			}
+		})
+	}
+}
+
+func TestCombine_IgnoresParentRecord(t *testing.T) {
+	rdapInfo := &model.DomainInfo{DomainName: "example.ac.uk"}
+	info, err := combine("example.ac.uk", rdapInfo, nil, "Domain: ac.uk\nRegistrar: Parent Inc.", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Registrar != "" {
+		t.Errorf("Registrar = %q, want nothing merged from the parent's record", info.Registrar)
 	}
 }

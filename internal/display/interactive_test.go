@@ -2,11 +2,15 @@ package display
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"testing"
 
+	"charm.land/lipgloss/v2"
 	"github.com/retlehs/quien/internal/dns"
+	"github.com/retlehs/quien/internal/resolver"
 )
 
 func TestResolveFirstIPValuePrefersCachedDNSRecords(t *testing.T) {
@@ -114,5 +118,22 @@ func TestResolveFirstIPValueUsesAAAAWhenANotPresent(t *testing.T) {
 	}
 	if ip != "2001:db8::2" {
 		t.Fatalf("resolveFirstIPValue() = %q, want %q", ip, "2001:db8::2")
+	}
+}
+
+func TestWhoisErrorBox(t *testing.T) {
+	noMatch := whoisErrorBox(&resolver.NotFoundError{Domain: "example.com"})
+	if !strings.Contains(noMatch, "example.com") || !strings.Contains(noMatch, "No match found") || strings.Contains(noMatch, "Failed") {
+		t.Errorf("unregistered domain should not look like a failure:\n%s", noMatch)
+	}
+
+	failed := whoisErrorBox(errors.New("i/o timeout"))
+	if !strings.Contains(failed, "WHOIS Lookup Failed") || !strings.Contains(failed, "i/o timeout") {
+		t.Errorf("failed lookup should show the error:\n%s", failed)
+	}
+
+	long := whoisErrorBox(errors.New(strings.Repeat("word ", 60) + "ending"))
+	if !strings.Contains(long, "ending") || lipgloss.Width(long) > innerWidth() {
+		t.Errorf("long errors should wrap to fit:\n%s", long)
 	}
 }

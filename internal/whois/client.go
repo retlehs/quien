@@ -88,39 +88,91 @@ func QueryWithReferral(domain string) (string, error) {
 	return detailed, nil
 }
 
-// LooksEmpty checks if a WHOIS response has no useful domain data.
+// notFoundPhrases are the ways registries say a domain isn't registered.
+var notFoundPhrases = []string{
+	"does not exist",
+	"no match",
+	"not found",
+	"not_found", // .mx
+	"no entries found",
+	"no data found",
+	"no data was found", // .il
+	"no object found",
+	"nothing found",                 // .at
+	"no such domain",                // .lu
+	"domain is not registered",      // .rs
+	"has not been registered",       // .hk
+	"is available for registration", // .my, .in, Radix TLDs
+}
+
+// registrationFields only have a value when a domain is registered.
+var registrationFields = []string{
+	"creation date",
+	"created",
+	"registration date",
+	"registered date", // .kr
+	"registered on",
+	"updated date",
+	"last update",
+	"last updated",
+	"expiry date",
+	"expire date",
+	"expiration date",
+	"expires on",
+	"expires",
+	"paid-till",
+	"registrar",
+	"name server",
+	"nameserver",
+	"nameservers",
+	"nserver",
+}
+
+// domainFields can also appear in responses for unregistered domains.
+var domainFields = []string{
+	"domain name",
+	"domain",
+	"status",
+	"domain status",
+}
+
+// LooksEmpty checks if a WHOIS response has no useful domain data. That alone
+// doesn't mean the domain is unregistered: the server may have refused or
+// rate-limited the query. Use LooksNotFound to tell the two apart.
 func LooksEmpty(resp string) bool {
-	lower := strings.ToLower(resp)
-	if strings.Contains(lower, "does not exist") ||
-		strings.Contains(lower, "no match") ||
-		strings.Contains(lower, "not found") ||
-		strings.Contains(lower, "no entries found") ||
-		strings.Contains(lower, "no data found") ||
-		strings.Contains(lower, "no object found") ||
-		strings.Contains(lower, "status: free") {
-		return true
+	kv := extractKeyValues(resp)
+	if firstValue(kv, registrationFields...) != "" {
+		return false
 	}
-	// Check if there's at least one key: value pair with domain info
-	for line := range strings.SplitSeq(resp, "\n") {
-		line = strings.TrimSpace(line)
-		l := strings.ToLower(line)
-		if strings.HasPrefix(l, "domain name:") ||
-			strings.HasPrefix(l, "domain:") ||
-			strings.HasPrefix(l, "creation date:") ||
-			strings.HasPrefix(l, "created:") ||
-			strings.HasPrefix(l, "updated date:") ||
-			strings.HasPrefix(l, "last update:") ||
-			strings.HasPrefix(l, "expiry date:") ||
-			strings.HasPrefix(l, "expire date:") ||
-			strings.HasPrefix(l, "registrar:") ||
-			strings.HasPrefix(l, "status:") ||
-			strings.HasPrefix(l, "domain status:") ||
-			strings.HasPrefix(l, "name server:") ||
-			strings.HasPrefix(l, "nameserver:") {
-			return false
+	return LooksNotFound(resp) || firstValue(kv, domainFields...) == ""
+}
+
+// LooksNotFound checks if a WHOIS response says the domain isn't registered.
+func LooksNotFound(resp string) bool {
+	kv := extractKeyValues(resp)
+	// Records can contain these phrases in legal text or contact details.
+	if firstValue(kv, registrationFields...) != "" {
+		return false
+	}
+	lower := strings.ToLower(resp)
+	for _, phrase := range notFoundPhrases {
+		if strings.Contains(lower, phrase) {
+			return true
 		}
 	}
-	return true
+	for _, status := range allValues(kv, "status", "registration status") {
+		status = strings.ToLower(status)
+		// Match exactly: .be uses "NOT AVAILABLE" for registered domains.
+		if status == "available" || status == "free" || strings.HasPrefix(status, "not registered") {
+			return true
+		}
+	}
+	for line := range strings.SplitSeq(lower, "\n") {
+		if strings.TrimSpace(line) == "available" { // .za
+			return true
+		}
+	}
+	return false
 }
 
 func extractReferral(resp string) string {

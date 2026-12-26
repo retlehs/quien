@@ -216,3 +216,57 @@ func TestDecodeRNAME(t *testing.T) {
 		})
 	}
 }
+
+func TestIsDelegated(t *testing.T) {
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := mdns.HandlerFunc(func(w mdns.ResponseWriter, r *mdns.Msg) {
+		m := new(mdns.Msg)
+		m.SetReply(r)
+		name := r.Question[0].Name
+		switch name {
+		case "delegated.test.":
+			m.Answer = append(m.Answer, &mdns.NS{
+				Hdr: mdns.RR_Header{Name: name, Rrtype: mdns.TypeNS, Class: mdns.ClassINET, Ttl: 60},
+				Ns:  "ns1.example.",
+			})
+		case "missing.test.", "own-zone.test.":
+			m.Rcode = mdns.RcodeNameError
+			owner := "test."
+			if name == "own-zone.test." {
+				owner = name
+			}
+			m.Ns = append(m.Ns, &mdns.SOA{
+				Hdr:  mdns.RR_Header{Name: owner, Rrtype: mdns.TypeSOA, Class: mdns.ClassINET, Ttl: 60},
+				Ns:   "ns1.example.",
+				Mbox: "admin.example.",
+			})
+		case "broken.test.":
+			m.Rcode = mdns.RcodeServerFailure
+		}
+		_ = w.WriteMsg(m)
+	})
+	server := &mdns.Server{PacketConn: conn, Handler: handler, Net: "udp"}
+	go func() { _ = server.ActivateAndServe() }()
+	t.Cleanup(func() { _ = server.Shutdown() })
+
+	tests := []struct {
+		domain  string
+		want    bool
+		wantErr bool
+	}{
+		{"delegated.test", true, false},
+		{"missing.test", false, false},
+		{"own-zone.test", true, false},
+		{"no-ns-records.test", false, false},
+		{"broken.test", false, true},
+	}
+	for _, tt := range tests {
+		got, err := isDelegated(tt.domain, conn.LocalAddr().String())
+		if got != tt.want || (err != nil) != tt.wantErr {
+			t.Errorf("isDelegated(%q) = %v, %v; want %v, error: %v", tt.domain, got, err, tt.want, tt.wantErr)
+		}
+	}
+}

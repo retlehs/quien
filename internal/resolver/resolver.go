@@ -78,9 +78,8 @@ func combine(domain string, rdapInfo *model.DomainInfo, rdapErr error, whoisRaw 
 	if rdapInfo != nil {
 		if whoisErr == nil {
 			rdapInfo.RawResponse = whoisRaw
-			whoisInfo := whois.Parse(whois.Normalize(domain, whoisRaw))
-			if !isParentRecord(&whoisInfo, domain) {
-				mergeFromWhois(rdapInfo, &whoisInfo)
+			if whoisInfo := parseRecord(domain, whoisRaw); whoisInfo != nil {
+				mergeFromWhois(rdapInfo, whoisInfo)
 			}
 		}
 		return rdapInfo, nil
@@ -95,13 +94,9 @@ func combine(domain string, rdapInfo *model.DomainInfo, rdapErr error, whoisRaw 
 		return nil, whoisErr
 	}
 
-	// Apply TLD-specific normalization (e.g. JPRS bracketed labels) before
-	// emptiness check and parsing. The original response is preserved for
-	// the raw view.
-	normalized := whois.Normalize(domain, whoisRaw)
-	info := whois.Parse(normalized)
-	if whois.LooksEmpty(normalized) || isParentRecord(&info, domain) {
-		if rdapNotFound || whois.LooksNotFound(normalized) {
+	info := parseRecord(domain, whoisRaw)
+	if info == nil {
+		if rdapNotFound || whois.LooksNotFound(whois.Normalize(domain, whoisRaw)) {
 			return nil, notFound(domain, isDelegated)
 		}
 		return nil, fmt.Errorf("WHOIS server returned no registration data for %s", domain)
@@ -111,14 +106,30 @@ func combine(domain string, rdapInfo *model.DomainInfo, rdapErr error, whoisRaw 
 		info.DomainName = domain
 	}
 	info.RawResponse = whoisRaw
-	return &info, nil
+	return info, nil
+}
+
+// parseRecord parses a WHOIS response, or returns nil if it isn't a record for
+// the domain. TLD-specific normalization (e.g. JPRS bracketed labels) has to
+// come before the emptiness check and parsing.
+func parseRecord(domain, raw string) *model.DomainInfo {
+	normalized := whois.Normalize(domain, raw)
+	if whois.LooksEmpty(normalized) {
+		return nil
+	}
+	info := whois.Parse(normalized)
+	if isParentRecord(&info, domain) {
+		return nil
+	}
+	return &info
 }
 
 // isParentRecord reports whether a record is for a zone above the domain. Some
 // registries, including Nominet for .ac.uk, answer with the parent's record
 // whether or not the domain exists.
 func isParentRecord(info *model.DomainInfo, domain string) bool {
-	return info.DomainName != "" && strings.HasSuffix(domain, "."+strings.ToLower(info.DomainName))
+	name := strings.ToLower(strings.TrimSuffix(info.DomainName, "."))
+	return name != "" && strings.HasSuffix(domain, "."+name)
 }
 
 // notFound returns a *NotFoundError unless DNS suggests the domain exists.

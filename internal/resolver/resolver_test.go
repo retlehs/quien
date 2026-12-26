@@ -159,6 +159,9 @@ func TestCombine(t *testing.T) {
 
 		{name: "RDAP not found, WHOIS has parent record", rdapErr: rdap.ErrNotFound, whoisRaw: "Domain: DEV\nRegistrar: Example Inc.", want: notFound},
 		{name: "RDAP not found, WHOIS has parent record, delegated", rdapErr: rdap.ErrNotFound, whoisRaw: "Domain: dev\nRegistrar: Example Inc.", delegated: true, want: inconclusive},
+		{name: "RDAP not found, WHOIS rate limited, delegated", rdapErr: rdap.ErrNotFound, whoisRaw: "Status: Query limit exceeded", delegated: true, want: inconclusive},
+		{name: "WHOIS rate limited", whoisRaw: "Status: Query limit exceeded", want: inconclusive},
+		{name: "WHOIS has parent record with trailing dot", whoisRaw: "Domain: DEV.\nRegistrar: Example Inc.", want: inconclusive},
 		{name: "WHOIS has parent record", whoisRaw: "Domain: dev\nRegistrar: Example Inc.", want: inconclusive},
 		{name: "RDAP not found, WHOIS unreachable, delegated", rdapErr: rdap.ErrNotFound, whoisErr: dialErr, delegated: true, want: inconclusive},
 		{name: "RDAP not found, WHOIS refused, delegated", rdapErr: rdap.ErrNotFound, whoisRaw: refused, delegated: true, want: inconclusive},
@@ -189,13 +192,21 @@ func TestCombine(t *testing.T) {
 	}
 }
 
-func TestCombine_IgnoresParentRecord(t *testing.T) {
-	rdapInfo := &model.DomainInfo{DomainName: "example.ac.uk"}
-	info, err := combine("example.ac.uk", rdapInfo, nil, "Domain: ac.uk\nRegistrar: Parent Inc.", nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Registrar != "" {
-		t.Errorf("Registrar = %q, want nothing merged from the parent's record", info.Registrar)
+func TestCombine_OnlyMergesRecords(t *testing.T) {
+	for name, whoisRaw := range map[string]string{
+		"parent record": "Domain: AC.UK.\nRegistrar: Parent Inc.\nStatus: active",
+		"available":     "Domain: example.ac.uk\nStatus: AVAILABLE",
+		"rate limited":  "Status: Query limit exceeded",
+	} {
+		t.Run(name, func(t *testing.T) {
+			rdapInfo := &model.DomainInfo{DomainName: "example.ac.uk"}
+			info, err := combine("example.ac.uk", rdapInfo, nil, whoisRaw, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Registrar != "" || len(info.Status) != 0 {
+				t.Errorf("merged from a response that isn't a record: %+v", info)
+			}
+		})
 	}
 }

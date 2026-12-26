@@ -245,6 +245,15 @@ func TestIsDelegated(t *testing.T) {
 			})
 		case "broken.test.":
 			m.Rcode = mdns.RcodeServerFailure
+		case "referral.test.", "parent-referral.test.":
+			owner := "test."
+			if name == "referral.test." {
+				owner = name
+			}
+			m.Ns = append(m.Ns, &mdns.NS{
+				Hdr: mdns.RR_Header{Name: owner, Rrtype: mdns.TypeNS, Class: mdns.ClassINET, Ttl: 60},
+				Ns:  "ns1.example.",
+			})
 		}
 		_ = w.WriteMsg(m)
 	})
@@ -262,6 +271,8 @@ func TestIsDelegated(t *testing.T) {
 		{"own-zone.test", true, false},
 		{"no-ns-records.test", false, false},
 		{"broken.test", false, true},
+		{"referral.test", true, false},
+		{"parent-referral.test", false, true},
 	}
 	for _, tt := range tests {
 		got, err := isDelegated(tt.domain, conn.LocalAddr().String())

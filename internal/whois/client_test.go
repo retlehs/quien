@@ -47,6 +47,10 @@ func TestResponseClassification(t *testing.T) {
 
 		{"ch refused", "Requests of this client are not permitted. Please use https://www.nic.ch/whois/ for queries.", true, false},
 		{"rate limited", "WHOIS LIMIT EXCEEDED - SEE WWW.PIR.ORG/WHOIS FOR DETAILS", true, false},
+		{"limit in status field", "Status: Query limit exceeded", true, false},
+		{"limit after echoed domain", "Domain: example.com\nToo many requests", true, false},
+		{"refusal beats not-found wording", "Access denied. Domain not found.", true, false},
+		{"record mentioning limits", "Domain: example.com\nRegistrar: Example Inc.\nIf you see \"limit exceeded\", try later.", false, false},
 		{"blank", "", true, false},
 
 		{"be registered", "Domain:\texample.be\nStatus:\tNOT AVAILABLE", false, false},

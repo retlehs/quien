@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"time"
 )
@@ -105,6 +106,18 @@ var notFoundPhrases = []string{
 	"is available for registration", // .my, .in, Radix TLDs
 }
 
+// refusalPhrases mean the server didn't look the domain up. Keep these specific:
+// legal text often mentions query limits in general terms.
+var refusalPhrases = []string{
+	"limit exceeded",
+	"quota exceeded",
+	"rate exceeded",
+	"maximum query rate reached", // .lu
+	"too many queries",
+	"too many requests",
+	"access denied",
+}
+
 // registrationFields only have a value when a domain is registered.
 var registrationFields = []string{
 	"creation date",
@@ -144,7 +157,7 @@ func LooksEmpty(resp string) bool {
 	if firstValue(kv, registrationFields...) != "" {
 		return false
 	}
-	return LooksNotFound(resp) || firstValue(kv, domainFields...) == ""
+	return LooksNotFound(resp) || looksRefused(resp) || firstValue(kv, domainFields...) == ""
 }
 
 // LooksNotFound checks if a WHOIS response says the domain isn't registered.
@@ -154,11 +167,12 @@ func LooksNotFound(resp string) bool {
 	if firstValue(kv, registrationFields...) != "" {
 		return false
 	}
+	if looksRefused(resp) {
+		return false
+	}
 	lower := strings.ToLower(resp)
-	for _, phrase := range notFoundPhrases {
-		if strings.Contains(lower, phrase) {
-			return true
-		}
+	if containsAny(lower, notFoundPhrases) {
+		return true
 	}
 	for _, status := range allValues(kv, "status", "registration status") {
 		status = strings.ToLower(status)
@@ -173,6 +187,16 @@ func LooksNotFound(resp string) bool {
 		}
 	}
 	return false
+}
+
+func looksRefused(resp string) bool {
+	return containsAny(strings.ToLower(resp), refusalPhrases)
+}
+
+func containsAny(s string, phrases []string) bool {
+	return slices.ContainsFunc(phrases, func(phrase string) bool {
+		return strings.Contains(s, phrase)
+	})
 }
 
 func extractReferral(resp string) string {

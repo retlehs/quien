@@ -52,8 +52,8 @@ func TestMergeDKIMSelectors(t *testing.T) {
 	}
 }
 
-// startDKIMServer spins up a UDP DNS server that returns a v=DKIM1 TXT record
-// for each selector in records, and NXDOMAIN otherwise.
+// startDKIMServer spins up a UDP DNS server that returns a TXT record for each
+// selector in records, and NXDOMAIN otherwise.
 func startDKIMServer(t *testing.T, domain string, records map[string]string) string {
 	t.Helper()
 
@@ -174,6 +174,40 @@ func TestLookupDKIMSkipsNonDKIMTXT(t *testing.T) {
 	}
 	if got[0].Selector != "bar" {
 		t.Errorf("selector: got %q, want %q", got[0].Selector, "bar")
+	}
+}
+
+func TestLookupDKIMVersionTag(t *testing.T) {
+	tests := []struct {
+		name string
+		txt  string
+		want bool
+	}{
+		{name: "no version", txt: "k=rsa; t=s; p=PUBKEY", want: true},
+		{name: "only a key", txt: "p=PUBKEY", want: true},
+		{name: "spaces around version", txt: "v = DKIM1; p=PUBKEY", want: true},
+		{name: "no version and no key", txt: "k=rsa; t=s", want: false},
+		{name: "SPF", txt: "v=spf1 include:example.net -all", want: false},
+		{name: "DMARC", txt: "v=DMARC1; p=none", want: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			domain := "example.com"
+			resolver := startDKIMServer(t, domain, map[string]string{"s1": tc.txt})
+
+			got, err := lookupDKIM(domain, []string{"s1"}, resolver)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want []DKIMRecord
+			if tc.want {
+				want = []DKIMRecord{{Selector: "s1", Value: tc.txt}}
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("lookupDKIM() = %v, want %v", got, want)
+			}
+		})
 	}
 }
 

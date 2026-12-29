@@ -199,8 +199,32 @@ func mergeDKIMSelectors(user, defaults []string) []string {
 	return merged
 }
 
-// lookupDKIM probes each selector concurrently and returns matching v=DKIM1
-// TXT records in selector-order. The records are valid even if there's an error,
+// isDKIMRecord reports whether s is a DKIM key record. RFC 6376 §3.6.1 only
+// recommends the v= tag (it defaults to DKIM1), so a record without one counts
+// if it has the required p= tag.
+func isDKIMRecord(s string) bool {
+	s = strings.ToLower(s)
+	if strings.Contains(s, "v=dkim1") {
+		return true
+	}
+	hasKey := false
+	for part := range strings.SplitSeq(s, ";") {
+		k, v, ok := strings.Cut(part, "=")
+		if !ok {
+			continue
+		}
+		switch strings.TrimSpace(k) {
+		case "v":
+			return strings.TrimSpace(v) == "dkim1"
+		case "p":
+			hasKey = true
+		}
+	}
+	return hasKey
+}
+
+// lookupDKIM probes each selector concurrently and returns matching DKIM key
+// records in selector-order. The records are valid even if there's an error,
 // which means some selectors couldn't be checked.
 func lookupDKIM(domain string, selectors []string, resolver string) ([]DKIMRecord, error) {
 	if len(selectors) == 0 {
@@ -227,7 +251,7 @@ func lookupDKIM(domain string, selectors []string, resolver string) ([]DKIMRecor
 					continue
 				}
 				val := strings.Join(txt.Txt, "")
-				if strings.Contains(strings.ToLower(val), "v=dkim1") {
+				if isDKIMRecord(val) {
 					results[i] = append(results[i], DKIMRecord{Selector: sel, Value: val})
 				}
 			}

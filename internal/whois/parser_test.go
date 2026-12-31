@@ -190,6 +190,133 @@ Name Server: ns1.example.com`
 	}
 }
 
+func TestParse_RegistryDates(t *testing.T) {
+	tests := []struct {
+		tld                       string
+		raw                       string
+		created, updated, expires string
+	}{
+		{
+			tld:     "at",
+			raw:     "changed:           20241113 19:36:02\nregistered:        20001204 00:00:00",
+			created: "2000-12-04T00:00:00Z",
+			updated: "2024-11-13T19:36:02Z",
+		},
+		{
+			tld:     "cn",
+			raw:     "Registration Time: 2003-03-17 12:20:05\nExpiration Time: 2027-03-17 12:48:36",
+			created: "2003-03-17T12:20:05Z",
+			expires: "2027-03-17T12:48:36Z",
+		},
+		{
+			tld:     "ee",
+			raw:     "registered: 2010-07-04 04:34:46 +03:00\nchanged:    2026-10-19 19:45:09 +03:00\nexpire:     2027-11-09",
+			created: "2010-07-04T01:34:46Z",
+			updated: "2026-10-19T16:45:09Z",
+			expires: "2027-11-09T00:00:00Z",
+		},
+		{
+			// The registrar's record comes after the domain's.
+			tld:     "fr",
+			raw:     "created:     2000-07-26T22:00:00Z\nExpiry Date: 2027-12-30T17:16:48Z\n\nregistrar:   MARKMONITOR Inc.\nregistered:  2002-01-07T00:00:00Z",
+			created: "2000-07-26T22:00:00Z",
+			expires: "2027-12-30T17:16:48Z",
+		},
+		{
+			tld:     "hk",
+			raw:     "Domain Name Commencement Date: 06-04-2004\nExpiry Date: 31-03-2027",
+			created: "2004-04-06T00:00:00Z",
+			expires: "2027-03-31T00:00:00Z",
+		},
+		{
+			tld:     "hu",
+			raw:     "record created: 2000-03-03",
+			created: "2000-03-03T00:00:00Z",
+		},
+		{
+			tld:     "il",
+			raw:     "assigned:     05-06-1999\nvalidity:     05-06-2027",
+			created: "1999-06-05T00:00:00Z",
+			expires: "2027-06-05T00:00:00Z",
+		},
+		{
+			tld:     "kz",
+			raw:     "Domain created.........: 1999-06-07 14:01:43 (GMT+0:00)\nLast modified..........: 2012-11-28 04:16:59 (GMT+0:00)\nExpiration date........: 2027-06-06 19:00:00 (GMT+0:00)",
+			created: "1999-06-07T14:01:43Z",
+			updated: "2012-11-28T04:16:59Z",
+			expires: "2027-06-06T19:00:00Z",
+		},
+		{
+			// The contact's record comes after the domain's.
+			tld:     "mk",
+			raw:     "registered:   13.05.2008 14:00:00\nchanged:      17.04.2014 12:50:32\nexpire:       13.05.2027\n\ncontact:      UNET-C1\ncreated:      17.04.2014 12:50:22",
+			created: "2008-05-13T14:00:00Z",
+			updated: "2014-04-17T12:50:32Z",
+			expires: "2027-05-13T00:00:00Z",
+		},
+		{
+			tld:     "mx",
+			raw:     "Created On:        2003-02-24\nExpiration Date:   2027-02-23\nLast Updated On:   2026-01-25",
+			created: "2003-02-24T00:00:00Z",
+			updated: "2026-01-25T00:00:00Z",
+			expires: "2027-02-23T00:00:00Z",
+		},
+		{
+			tld:     "pt",
+			raw:     "Creation Date: 09/01/2003 00:00:00\nExpiration Date: 28/02/2027 23:59:00",
+			created: "2003-01-09T00:00:00Z",
+			expires: "2027-02-28T23:59:00Z",
+		},
+		{
+			tld:     "rs",
+			raw:     "Registration date: 10.03.2008 12:31:19\nModification date: 17.02.2026 22:18:21\nExpiration date: 10.03.2027 12:31:19",
+			created: "2008-03-10T12:31:19Z",
+			updated: "2026-02-17T22:18:21Z",
+			expires: "2027-03-10T12:31:19Z",
+		},
+		{
+			tld:     "sk",
+			raw:     "Created:                      2003-07-24\nValid Until:                  2027-07-24",
+			created: "2003-07-24T00:00:00Z",
+			expires: "2027-07-24T00:00:00Z",
+		},
+		{
+			tld:     "tr",
+			raw:     "Created on..............: 2001-Aug-23.\nExpires on..............: 2027-Aug-22.",
+			created: "2001-08-23T00:00:00Z",
+			expires: "2027-08-22T00:00:00Z",
+		},
+	}
+
+	format := func(d time.Time) string {
+		if d.IsZero() {
+			return ""
+		}
+		return d.UTC().Format(time.RFC3339)
+	}
+	for _, tt := range tests {
+		t.Run(tt.tld, func(t *testing.T) {
+			info := Parse(tt.raw)
+			if got := format(info.CreatedDate); got != tt.created {
+				t.Errorf("CreatedDate = %q, want %q", got, tt.created)
+			}
+			if got := format(info.UpdatedDate); got != tt.updated {
+				t.Errorf("UpdatedDate = %q, want %q", got, tt.updated)
+			}
+			if got := format(info.ExpiryDate); got != tt.expires {
+				t.Errorf("ExpiryDate = %q, want %q", got, tt.expires)
+			}
+		})
+	}
+}
+
+func TestLooksEmpty_DottedLabels(t *testing.T) {
+	raw := "Domain Name............: example.kz\n\nName Server............: ns1.example.com\n\nDomain status..........: ok - Normal state."
+	if LooksEmpty(raw) {
+		t.Error("LooksEmpty = true for a .kz record")
+	}
+}
+
 func TestParse_SIExpire(t *testing.T) {
 	raw := `domain:     example.si
 created:    2023-01-02

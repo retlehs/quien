@@ -23,7 +23,15 @@ var dateFormats = []string{
 	"2006-01-02 15:04:05-07",
 	"Mon Jan 2 15:04:05 MST 2006",
 	"Mon Jan 2 2006",
-	"2006/01/02 15:04:05 (MST)", // JPRS Last Update
+	"2006/01/02 15:04:05 (MST)",      // JPRS Last Update
+	"2.1.2006 15:04:05",              // .mk, .rs
+	"2.1.2006",                       // .mk
+	"2-1-2006",                       // .hk, .il
+	"2/1/2006 15:04:05",              // .im, .pt
+	"2006-Jan-2.",                    // .tr
+	"2006-01-02 15:04:05 -07:00",     // .ee
+	"2006-01-02 15:04:05 (GMT+0:00)", // .kz
+	"20060102 15:04:05",              // .at
 }
 
 // Parse extracts structured domain info from a raw WHOIS response.
@@ -35,12 +43,12 @@ func Parse(raw string) model.DomainInfo {
 	kv := extractKeyValues(raw)
 
 	info.DomainName = firstValue(kv, "domain name", "domain")
-	info.Registrar = firstValue(kv, "registrar", "registrar organization", "registrar name", "name")
+	info.Registrar = firstValue(kv, "registrar", "registrar organization", "registrar name", "current registrar", "name")
 	info.Status = allValues(kv, "domain status", "status")
 	info.Nameservers = allValues(kv, "name server", "nameserver", "nameservers", "nserver")
-	info.CreatedDate = parseDate(firstValue(kv, "creation date", "created", "created date", "registration date", "registered date", "registered on", "registered", "registration time"))
-	info.UpdatedDate = parseDate(firstValue(kv, "updated date", "last update", "last updated", "last modified", "changed"))
-	info.ExpiryDate = parseDate(firstValue(kv, "registry expiry date", "registrar registration expiration date", "expire date", "expiry date", "expiration date", "expires on", "expires", "paid-till", "expire"))
+	info.CreatedDate = parseDate(firstValue(kv, "creation date", "created", "created date", "registration date", "registered date", "registered on", "registered", "registration time", "created on", "domain name commencement date", "domain created", "record created", "assigned"))
+	info.UpdatedDate = parseDate(firstValue(kv, "updated date", "last update", "last updated", "last modified", "changed", "last updated on", "modification date", "update date", "modified"))
+	info.ExpiryDate = parseDate(firstValue(kv, "registry expiry date", "registrar registration expiration date", "expire date", "expiry date", "expiration date", "expires on", "expires", "paid-till", "expire", "expiration time", "valid until", "validity"))
 
 	dnssec := strings.ToLower(firstValue(kv, "dnssec"))
 	info.DNSSEC = dnssec == "signeddelegation" || dnssec == "yes" || dnssec == "signed"
@@ -106,7 +114,8 @@ func extractKeyValues(raw string) map[string][]string {
 			continue
 		}
 
-		key := strings.ToLower(strings.TrimSpace(before))
+		// Some registries pad labels with dots, e.g. "Expires on..........: ".
+		key := strings.ToLower(strings.TrimRight(before, ". \t"))
 		value := strings.TrimSpace(after)
 		if value == "" {
 			// "Section:" header — subsequent indented lines belong to it
@@ -117,6 +126,11 @@ func extractKeyValues(raw string) map[string][]string {
 		// a section-prefixed alias so callers can disambiguate (e.g. distinguish
 		// "registrar organization" from "registrant organization").
 		kv[key] = append(kv[key], value)
+		// Domains in .mk are "registered" while their contacts are "created".
+		// Registries like .fr do the opposite, but the domain always comes first.
+		if key == "registered" && len(kv["created"]) == 0 {
+			kv["created"] = append(kv["created"], value)
+		}
 		if indented && section != "" && section != key {
 			kv[section+" "+key] = append(kv[section+" "+key], value)
 		}
